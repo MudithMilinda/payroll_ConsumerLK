@@ -1,0 +1,63 @@
+/* Shared notification styling for every React Toastify container. */
+:root {
+  --toastify-color-success: #059669;
+  --toastify-color-error: #e11d48;
+  --toastify-color-warning: #d97706;
+  --toastify-color-info: #2563eb;
+  --toastify-color-progress-light: #2563eb;
+  --toastify-spinner-color: #2563eb;
+}
+
+.Toastify .Toastify__toast-container {
+  width: min(360px, calc(100vw - 24px));
+  padding: 0;
+  z-index: 99999 !important;
+}
+
+.Toastify .Toastify__toast {
+  box-sizing: border-box;
+  min-height: 64px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 14px 16px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  color: #1e293b;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.Toastify .Toastify__toast--success { border-left: 3px solid #10b981; }
+.Toastify .Toastify__toast--error { border-left: 3px solid #f43f5e; }
+.Toastify .Toastify__toast--warning { border-left: 3px solid #f59e0b; }
+.Toastify .Toastify__toast--info { border-left: 3px solid #3b82f6; }
+.Toastify .Toastify__toast--default { border-left: 3px solid #64748b; }
+
+.Toastify .Toastify__toast-icon {
+  width: 20px;
+  margin-inline-end: 12px;
+}
+
+.Toastify .Toastify__close-button {
+  align-self: flex-start;
+  color: #64748b;
+  opacity: 0.7;
+}
+
+.Toastify .Toastify__close-button:hover,
+.Toastify .Toastify__close-button:focus-visible { opacity: 1; }
+
+.Toastify .Toastify__progress-bar { height: 3px; }
+
+@media (max-width: 480px) {
+  .Toastify .Toastify__toast-container {
+    top: max(12px, env(safe-area-inset-top));
+    right: 12px;
+    left: auto;
+  }
+}

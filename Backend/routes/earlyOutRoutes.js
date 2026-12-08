@@ -1,0 +1,661 @@
+const express = require("express");
+const router = express.Router();
+const pool = require("../config/db");
+const authMiddleware = require("../middleware/authMiddleware");
+const requirePermission = require("../middleware/requirePermission");
+
+router.use(authMiddleware);
+const { isMonthLocked } = require("../utils/checkPayrolllock");
+const { calculateSalaryPeriodDates, getSalaryPeriodForDate } = require("../utils/salaryCycleHelper");
+const { getAdditionalBasicsForEmployee } = require("../utils/additionalBasicsHelper");
+const { appendEmployeeBranchScope, canAccessEmployeeBranch } = require("../utils/branchFeatureScope");
+
+const TIME_ZONE = "Asia/Colombo";
+
+function toLocalDateString(d) {
+  if (!d) return "";
+  const date = new Date(d);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function getDayType(dateStr) {
+  const date = new Date(`${dateStr}T12:00:00`);
+  const weekday = date.toLocaleString("en-US", {
+    timeZone: TIME_ZONE,
+    weekday: "long",
+  });
+  return weekday === "Saturday" ? "saturday" : "weekday";
+}
+
+async function getCompanySettings() {
+  const [rows] = await pool.query(
+    `SELECT weekday_start, weekday_end, saturday_start, saturday_end,
+            early_out_calculation_type,
+            salary_start_day,
+            salary_end_day
+     FROM company_settings
+     LIMIT 1`
+  );
+  if (!rows || rows.length === 0)
+    return {
+      weekday_start: null,
+      weekday_end: null,
+      saturday_start: null,
+      saturday_end: null,
+      early_out_calculation_type: 'tier',
+      salary_start_day: 1,
+      salary_end_day: null
+    };
+  const res = rows[0];
+  if (!res.early_out_calculation_type) res.early_out_calculation_type = 'tier';
+  return res;
+}
+
+async function getSalaryPeriodDates(month, year) {
+  const settings = await getCompanySettings();
+  const salaryStartDay = Number(settings.salary_start_day) || 1;
+  const salaryEndDay = Number(settings.salary_end_day) || new Date(year, month, 0).getDate();
+
+  const result = calculateSalaryPeriodDates(month, year, salaryStartDay, salaryEndDay);
+  return {
+    startDate: result.startDateStr,
+    endDate: result.endDateStr
+  };
+}
+
+async function getEarlyOutTiers() {
+  const [rows] = await pool.query(`SELECT start_minutes, end_minutes, amount FROM early_out_deductions ORDER BY start_minutes ASC`);
+  return (rows || []).map((r) => ({
+    start: Number(r.start_minutes),
+    end: r.end_minutes === null ? Infinity : Number(r.end_minutes),
+    amount: Number(r.amount) || 0,
+  }));
+}
+
+function calculateEarlyOutAmount(earlyMins, tiers) {
+  earlyMins = Number(earlyMins) || 0;
+  if (earlyMins <= 0) return 0;
+  for (const t of tiers) if (earlyMins >= t.start && earlyMins <= t.end) return t.amount;
+  return 0;
+}
+
+async function isMonthInitialized(month, year) {
+  const monthStr = `${year}-${String(month).padStart(2, "0")}-01`;
+  const [rows] = await pool.query("SELECT COUNT(*) AS cnt FROM early_out_records WHERE month_year=?", [monthStr]);
+  return rows[0].cnt > 0;
+}
+
+router.post("/initialize-monthly", requirePermission("early_out", "create"), async (req, res) => {
+  const { month, year, dateFrom, dateTo } = req.body;
+  const userId = req.user?.id;
+  const userRole = req.user?.role;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    if (!month || !year) return res.status(400).json({ error: "month & year required" });
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    if ((await isMonthLocked(startDate)) && userRole !== "admin")
+      return res.status(403).json({ error: "Period is locked – only admin can initialise" });
+
+    const settings = await getCompanySettings();
+    const tiers = await getEarlyOutTiers();
+
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      await conn.query(
+        "DELETE FROM early_out_records WHERE is_manual = 0 AND status != 'approved' AND date BETWEEN ? AND ?",
+        [startDate, endDate]
+      );
+
+      // Resolve monthYear for allowances
+      const periodInfo = getSalaryPeriodForDate(startDate, settings.salary_start_day, settings.salary_end_day);
+      const periodMonthYear = `${periodInfo.year}-${String(periodInfo.month).padStart(2, '0')}-01`;
+
+      const employeeBasicsCache = {};
+      const getEmployeeBasicsCached = async (empId) => {
+        if (employeeBasicsCache[empId]) return employeeBasicsCache[empId];
+        const res = await getAdditionalBasicsForEmployee(empId, periodMonthYear, conn);
+        employeeBasicsCache[empId] = res;
+        return res;
+      };
+
+      const [employeeSalaries] = await conn.query(
+        `SELECT 
+            e.id AS internal_id,
+            e.employeeId,
+            bs.salary_type,
+            bs.basic_salary,
+            bs.daily_rate,
+            bs.shift_rate,
+            bs.base_amount
+         FROM employees e
+         LEFT JOIN (
+            SELECT s1.* FROM basic_salaries s1
+            INNER JOIN (
+                SELECT employee_id, MAX(id) as max_id 
+                FROM basic_salaries 
+                WHERE effective_from <= ?
+                GROUP BY employee_id
+            ) s2 ON s1.id = s2.max_id
+         ) bs ON e.employeeId = bs.employee_id
+         WHERE e.id IN (SELECT DISTINCT employee_id FROM attendance WHERE date BETWEEN ? AND ?)`,
+        [endDate, startDate, endDate]
+      );
+
+      // NOTE: added LEFT JOIN to `leaves` so we know, per attendance row, whether the
+      // employee was on an approved leave (half-day or full-day) that date. This is
+      // used below to skip early-out deduction generation for half-day leave dates.
+
+      const [attendances] = await conn.query(
+        `SELECT 
+            a.id, a.employee_id, a.date, a.shift_id, a.early_leave_minutes,
+            l.day_type AS leave_day_type
+         FROM attendance a
+         LEFT JOIN leaves l
+           ON l.employee_id = a.employee_id
+          AND LOWER(l.status) = 'approved'
+          AND a.date >= l.start_date AND a.date <= l.end_date
+         WHERE a.date BETWEEN ? AND ?`,
+        [startDate, endDate]
+      );
+
+      const empMap = {};
+      employeeSalaries.forEach(s => { empMap[s.internal_id] = s; });
+
+      for (const att of attendances) {
+        const emp = empMap[att.employee_id];
+        if (!emp || emp.salary_type === 'Hybrid') continue;
+
+        const dateStr = toLocalDateString(att.date);
+
+         // FIX: If the employee has an approved leave (half-day or full-day) covering
+        // this date, don't generate/refresh an early-out deduction for it — clocking
+        // out at the half-day boundary is expected, not an "early out".
+        // Any previously auto-generated (non-manual) record for this date is removed
+        // so re-running initialize-monthly after a leave is added clears stale records.
+        if (att.leave_day_type) {
+          await conn.query(
+            `DELETE FROM early_out_records
+             WHERE employee_id = ? AND date = ? AND is_manual = 0`,
+            [att.employee_id, dateStr]
+          );
+          continue;
+        }
+
+        const dayType = getDayType(dateStr);
+        let earlyOutRate = 0, earlyOutAmount = 0;
+
+        const basics = await getEmployeeBasicsCached(att.employee_id);
+        const earlyOutAllowance = Number(basics.early_out_allowance) || 0;
+
+        switch (emp.salary_type) {
+          case 'Monthly': {
+            const monthlyBasic = (Number(emp.base_amount) || Number(emp.basic_salary) || 0) + earlyOutAllowance;
+            earlyOutRate = monthlyBasic / 240;
+            break;
+          }
+          case 'Daily': {
+            earlyOutRate = Number(emp.daily_rate) / 8;
+            break;
+          }
+          case 'Shift': {
+            earlyOutRate = Number(emp.shift_rate) / 8;
+            break;
+          }
+        }
+
+        if (Number(att.early_leave_minutes) > 0) {
+          if (settings.early_out_calculation_type === 'rate') {
+            earlyOutAmount = earlyOutRate * (Number(att.early_leave_minutes) / 60);
+          } else {
+            earlyOutAmount = calculateEarlyOutAmount(att.early_leave_minutes, tiers);
+            earlyOutRate = 0;
+          }
+
+          await conn.query(
+            `INSERT INTO early_out_records
+              (employee_id, shift_id, date, month_year, deduction_value, rate, amount, status, created_by, updated_by)
+             VALUES(?,?,?,?,?,?,?,?,?,?)
+             ON DUPLICATE KEY UPDATE
+              status = IF(is_manual=0 AND (deduction_value != VALUES(deduction_value) OR rate != VALUES(rate) OR amount != VALUES(amount)), 'pending', status),
+              deduction_value = IF(is_manual=0, VALUES(deduction_value), deduction_value),
+              rate = IF(is_manual=0, VALUES(rate), rate),
+              amount = IF(is_manual=0, VALUES(amount), amount),
+              updated_by = VALUES(updated_by)`,
+            [att.employee_id, att.shift_id, dateStr, startDate, att.early_leave_minutes, earlyOutRate, earlyOutAmount, "pending", userId, userId]
+          );
+        }
+      }
+
+      await conn.commit();
+      res.json({ message: "Month initialised successfully with salary-type based rates." });
+    } catch (err) {
+      await conn.rollback();
+      console.error("initialize-monthly transaction error:", err);
+      res.status(500).json({ error: err.message });
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    console.error("initialize-monthly error:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/overview", requirePermission("early_out", "view"), async (req, res) => {
+  const { month, year, dateFrom, dateTo } = req.query;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    if (!month || !year) return res.status(400).json({ error: "month & year required" });
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    let query = `SELECT e.id, COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.firstName,' ',e.lastName)) AS name,
+              d.name AS department,
+              SUM(eor.deduction_value) AS totalEarlyOutMins,
+              SUM(eor.amount) AS totalEarlyOutAmount,
+              CASE 
+                WHEN COUNT(eor.id) = 0 THEN 'pending'
+                WHEN MIN(eor.status) = MAX(eor.status) THEN MIN(eor.status)
+                ELSE 'mixed'
+              END AS status
+       FROM employees e
+       JOIN early_out_records eor ON eor.employee_id = e.id
+       LEFT JOIN departments d ON d.id = e.departmentId
+       WHERE eor.date BETWEEN ? AND ?
+         AND (e.status = 'active' OR e.deactivation_date >= ?)`;
+    let params = [startDate, endDate, startDate];
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+    query += " GROUP BY e.id, e.firstName, e.lastName, d.name";
+    const [rows] = await pool.query(query, params);
+
+    res.json(rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to load overview" });
+  }
+});
+
+router.get("/employees", requirePermission("early_out", "view"), async (req, res) => {
+  try {
+    let query = `
+      SELECT e.id, e.employeeId, e.status, d.name AS department,
+             COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.title, ' ', e.firstName, ' ', e.lastName)) AS name
+      FROM employees e
+      LEFT JOIN departments d ON d.id = e.departmentId
+      WHERE e.status = 'active'
+    `;
+    let params = [];
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+    query += " ORDER BY e.employeeId ASC";
+    const [employees] = await pool.query(query, params);
+    res.json(employees);
+  } catch (err) {
+    console.error("GET /earlyout/employees error:", err);
+    res.status(500).json({ error: "Failed to fetch early-out employees" });
+  }
+});
+
+router.get("/employee/:employeeId", requirePermission("early_out", "view"), async (req, res) => {
+  const { employeeId } = req.params;
+  const { month, year, dateFrom, dateTo } = req.query;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    if (!month || !year) return res.status(400).json({ error: "month & year required" });
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    if (!await canAccessEmployeeBranch(pool, req, "early_out", employeeId)) {
+      return res.status(403).json({ error: "This employee is outside your Early Out branch access" });
+    }
+    const [empRows] = await pool.query(
+      `SELECT e.id, COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.firstName, ' ', e.lastName)) AS name, e.employeeId,
+      d.name AS department
+       FROM employees e
+       LEFT JOIN departments d ON e.departmentId = d.id
+       WHERE e.id = ? `,
+      [employeeId]
+    );
+    if (!empRows.length) return res.status(404).json({ error: "Employee not found" });
+    const emp = empRows[0];
+
+    const [saved] = await pool.query(
+      `SELECT id, date, shift_id, deduction_value, rate, amount, status, created_by, updated_by
+       FROM early_out_records
+       WHERE employee_id = ?
+      AND date BETWEEN ? AND ?
+        ORDER BY date ASC`,
+      [employeeId, startDate, endDate]
+    );
+
+    const log = saved.map((r) => ({
+      id: r.id,
+      date: toLocalDateString(r.date),
+      shift_id: r.shift_id,
+      deductionValue: Number(r.deduction_value),
+      rate: Number(r.rate),
+      amount: Number(r.amount),
+      status: r.status,
+      created_by: r.created_by,
+      updated_by: r.updated_by,
+    }));
+
+    res.json({ ...emp, attendanceLog: log });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/approve/:employeeId", requirePermission("early_out", "approve"), async (req, res) => {
+  const { employeeId } = req.params;
+  const { month, year, dateFrom, dateTo } = req.body;
+  const userId = req.user?.id;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    await pool.query(
+      "UPDATE early_out_records SET status='approved', updated_by=?, updated_at=CURRENT_TIMESTAMP WHERE employee_id = ? AND date BETWEEN ? AND ?",
+      [userId, employeeId, startDate, endDate]
+    );
+    res.json({ message: "Approved successfully" });
+  } catch (err) {
+    console.error("approve error:", err);
+    res.status(500).json({ error: "Failed to approve" });
+  }
+});
+
+router.post("/reject/:employeeId", requirePermission("early_out", "approve"), async (req, res) => {
+  const { employeeId } = req.params;
+  const { month, year, dateFrom, dateTo } = req.body;
+  const userId = req.user?.id;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    await pool.query(
+      "UPDATE early_out_records SET status='rejected', updated_by=?, updated_at=CURRENT_TIMESTAMP WHERE employee_id = ? AND date BETWEEN ? AND ?",
+      [userId, employeeId, startDate, endDate]
+    );
+    res.json({ message: "Rejected successfully" });
+  } catch (err) {
+    console.error("reject error:", err);
+    res.status(500).json({ error: "Failed to reject" });
+  }
+});
+
+router.put("/update/:employeeId", requirePermission("early_out", "edit"), async (req, res) => {
+  const { date, value, shift_id } = req.body;
+  const { employeeId } = req.params;
+  const userId = req.user?.id;
+  if (!date) return res.status(400).json({ error: "date required" });
+
+  try {
+    const [sal] = await pool.query(
+      `SELECT bs.salary_type, bs.basic_salary, bs.daily_rate, bs.shift_rate, bs.base_amount
+       FROM basic_salaries bs
+       JOIN employees e ON bs.employee_id = e.employeeId
+       WHERE e.id = ? AND bs.effective_from <= ?
+      ORDER BY bs.id DESC LIMIT 1`,
+      [employeeId, date]
+    );
+
+    const emp = sal[0];
+    if (!emp || emp.salary_type === 'Hybrid') {
+      return res.status(400).json({ error: "No salary configuration found or Hybrid employees skip deductions." });
+    }
+
+    const settings = await getCompanySettings();
+    const tiers = await getEarlyOutTiers();
+
+    let amount = 0, rate = 0;
+    const dateStr = toLocalDateString(new Date(date));
+    
+    // Resolve additional basic allowances for employee and date
+    const period = getSalaryPeriodForDate(dateStr, settings.salary_start_day, settings.salary_end_day);
+    const monthYearStr = `${period.year}-${String(period.month).padStart(2, '0')}-01`;
+    const basics = await getAdditionalBasicsForEmployee(employeeId, monthYearStr, pool);
+    const earlyOutAllowance = Number(basics.early_out_allowance) || 0;
+
+    if (settings.early_out_calculation_type === 'rate') {
+      switch (emp.salary_type) {
+        case 'Monthly':
+          rate = ((Number(emp.base_amount) || Number(emp.basic_salary)) + earlyOutAllowance) / 240;
+          break;
+        case 'Daily':
+          rate = Number(emp.daily_rate) / 8;
+          break;
+        case 'Shift':
+          rate = Number(emp.shift_rate) / 8;
+          break;
+      }
+      amount = rate * (Number(value) / 60);
+    } else {
+      amount = calculateEarlyOutAmount(value, tiers);
+    }
+
+    await pool.query(
+      `UPDATE early_out_records
+       SET deduction_value =?, amount =?, rate =?, status = 'pending', is_manual = 1, updated_by =?, updated_at = CURRENT_TIMESTAMP
+       WHERE employee_id =? AND date =? AND (shift_id =? OR shift_id IS NULL)`,
+      [value, amount, rate, userId, employeeId, dateStr, shift_id || null]
+    );
+
+    res.json({ message: "Updated successfully", amount, rate });
+  } catch (err) {
+    console.error("update record error:", err);
+    res.status(500).json({ error: "Failed to update" });
+  }
+});
+
+router.get("/manual", requirePermission("early_out", "view"), async (req, res) => {
+  const { month, year } = req.query;
+  if (!month || !year) return res.status(400).json({ error: "month & year required" });
+  try {
+    let query = `SELECT eor.id, eor.date, eor.deduction_value, eor.amount, eor.status,
+              e.employeeId, COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.firstName, ' ', e.lastName)) AS employeeName, d.name AS department
+       FROM early_out_records eor JOIN employees e ON e.id = eor.employee_id
+       LEFT JOIN departments d ON d.id = e.departmentId
+       WHERE eor.is_manual = 1 AND MONTH(eor.date) = ? AND YEAR(eor.date) = ?`;
+    let params = [month, year];
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+    query += " ORDER BY eor.date DESC, employeeName ASC";
+    const [rows] = await pool.query(query, params);
+    res.json(rows.map((row) => ({ ...row, date: toLocalDateString(row.date) })));
+  } catch (error) { res.status(500).json({ error: "Failed to load manual early-out entries" }); }
+});
+
+router.post("/manual", requirePermission("early_out", "create"), async (req, res) => {
+  const { employeeId, date, value } = req.body;
+  const userId = req.user?.id;
+  if (!employeeId || !date || !Number(value) || Number(value) <= 0) return res.status(400).json({ error: "employee, date, and positive minutes are required" });
+  try {
+    if (!await canAccessEmployeeBranch(pool, req, "early_out", employeeId)) {
+      return res.status(403).json({ error: "This employee is outside your Early Out branch access" });
+    }
+    const dateStr = toLocalDateString(new Date(date));
+    const [sal] = await pool.query(`SELECT bs.salary_type, bs.basic_salary, bs.daily_rate, bs.shift_rate, bs.base_amount FROM basic_salaries bs JOIN employees e ON bs.employee_id = e.employeeId WHERE e.id = ? AND bs.effective_from <= ? ORDER BY bs.id DESC LIMIT 1`, [employeeId, dateStr]);
+    const emp = sal[0];
+    if (!emp || emp.salary_type === "Hybrid") return res.status(400).json({ error: "No eligible salary configuration found" });
+    const settings = await getCompanySettings();
+    const period = getSalaryPeriodForDate(dateStr, settings.salary_start_day, settings.salary_end_day);
+    const monthYear = `${period.year}-${String(period.month).padStart(2, "0")}-01`;
+    const basics = await getAdditionalBasicsForEmployee(employeeId, monthYear, pool);
+    let rate = 0;
+    let amount = 0;
+    if (settings.early_out_calculation_type === "rate") {
+      rate = emp.salary_type === "Monthly" ? ((Number(emp.base_amount) || Number(emp.basic_salary)) + (Number(basics.early_out_allowance) || 0)) / 240 : emp.salary_type === "Daily" ? Number(emp.daily_rate) / 8 : Number(emp.shift_rate) / 8;
+      amount = rate * (Number(value) / 60);
+    } else amount = calculateEarlyOutAmount(value, await getEarlyOutTiers());
+    const [result] = await pool.query(`INSERT INTO early_out_records (employee_id, shift_id, date, month_year, deduction_value, rate, amount, status, is_manual, created_by, updated_by) VALUES (?, NULL, ?, ?, ?, ?, ?, 'approved', 1, ?, ?)`, [employeeId, dateStr, monthYear, Number(value), rate, amount, userId, userId]);
+    res.status(201).json({ id: result.insertId, message: "Manual early-out entry created" });
+  } catch (error) { res.status(500).json({ error: error.message || "Failed to create manual early-out entry" }); }
+});
+
+router.delete("/:id", requirePermission("early_out", "delete"), async (req, res) => {
+  const { id } = req.params;
+  try {
+    await pool.query(`DELETE FROM early_out_records WHERE id =? `, [id]);
+    res.json({ id });
+  } catch (err) {
+    console.error("delete record error:", err);
+    res.status(500).json({ error: "Failed to delete" });
+  }
+});
+
+router.get("/reports", requirePermission("early_out", "view"), async (req, res) => {
+  const { month, year, dateFrom, dateTo } = req.query;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    if (!month || !year) return res.status(400).json({ error: "month & year required" });
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    let query = `SELECT SUM(eor.deduction_value) AS totalValue, COUNT(DISTINCT eor.employee_id) AS employeesInvolved, SUM(eor.amount) AS totalAmount
+       FROM early_out_records eor JOIN employees e ON e.id = eor.employee_id WHERE eor.date BETWEEN ? AND ?`;
+    let params = [startDate, endDate];
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+    const [rows] = await pool.query(query, params);
+    res.json(rows);
+  } catch (err) {
+    console.error("reports error:", err);
+    res.status(500).json({ error: "Failed to fetch reports" });
+  }
+});
+
+router.get("/reports/details", requirePermission("early_out", "view"), async (req, res) => {
+  const { month, year, dateFrom, dateTo } = req.query;
+
+  let startDate, endDate;
+  if (dateFrom && dateTo) {
+    startDate = dateFrom;
+    endDate = dateTo;
+  } else {
+    if (!month || !year) return res.status(400).json({ error: "month & year required" });
+    const salaryPeriod = await getSalaryPeriodDates(month, year);
+    startDate = salaryPeriod.startDate;
+    endDate = salaryPeriod.endDate;
+  }
+
+  try {
+    let query = `SELECT eor.*, COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.firstName, ' ', e.lastName)) AS employeeName, e.employeeId, e.branchId AS branch_id, e.departmentId AS department_id, b.name AS branch_name, d.name AS department
+       FROM early_out_records eor
+       JOIN employees e ON eor.employee_id = e.id
+       LEFT JOIN branches b ON e.branchId = b.id
+       LEFT JOIN departments d ON e.departmentId = d.id
+       WHERE eor.date BETWEEN ? AND ?`;
+    let params = [startDate, endDate];
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+    query += " ORDER BY eor.date ASC";
+    const [rows] = await pool.query(query, params);
+
+    const normalized = rows.map((r) => ({ ...r, date: toLocalDateString(r.date) }));
+    res.json(normalized);
+  } catch (err) {
+    console.error("reports details error:", err);
+    res.status(500).json({ error: "Failed to fetch details" });
+  }
+});
+
+router.get("/period/list", requirePermission("early_out", "view"), async (req, res) => {
+  const { dateFrom, dateTo, employeeId } = req.query;
+
+  if (!dateFrom || !dateTo) {
+    return res.status(400).json({ error: "dateFrom and dateTo are required" });
+  }
+
+  try {
+    let query = `
+    SELECT
+    eor.id,
+      eor.employee_id,
+      e.employeeId,
+      COALESCE(NULLIF(TRIM(e.nickname), ''), CONCAT(e.firstName, ' ', e.lastName)) AS employeeName,
+        d.name AS department,
+          eor.date,
+          eor.deduction_value,
+          eor.amount,
+          eor.status,
+          eor.created_at
+      FROM early_out_records eor
+      LEFT JOIN employees e ON eor.employee_id = e.id
+      LEFT JOIN departments d ON e.departmentId = d.id
+      WHERE DATE(CONVERT_TZ(eor.date, '+00:00', '+05:30')) BETWEEN ? AND ?
+      `;
+    let params = [dateFrom, dateTo];
+
+    if (employeeId) {
+      query += " AND eor.employee_id = ?";
+      params.push(employeeId);
+    }
+
+    ({ query, params } = appendEmployeeBranchScope(req, "early_out", query, params));
+
+    query += " ORDER BY eor.date DESC";
+
+    const [rows] = await pool.query(query, params);
+    const normalized = rows.map((r) => ({
+      ...r,
+      date: r.date ? toLocalDateString(r.date) : null
+    }));
+    res.json(normalized);
+  } catch (err) {
+    console.error("GET /period/list error:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;

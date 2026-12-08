@@ -1,0 +1,201 @@
+const PAGE_MODULES = [
+  { key: "dashboard", label: "Dashboard", category: "Dashboard" },
+  { key: "profile", label: "User Profile", category: "User" },
+  { key: "user", label: "User Management", category: "User" },
+  {
+    key: "system_setting",
+    label: "Company Setting",
+    category: "Company Setting",
+  },
+  {
+    key: "manual_backup",
+    label: "Manual Backup",
+    category: "System",
+    actions: ["view", "create", "delete"],
+  },
+  { key: "employee", label: "Employee Management", category: "Employee" },
+  { key: "employee_360", label: "Employee 360 View", category: "Employee" },
+  {
+    key: "employee_activation",
+    label: "Employee Activation/Deactivation",
+    category: "Employee",
+  },
+  {
+    key: "employee_promotion",
+    label: "Employee Promotion",
+    category: "Employee",
+  },
+  { key: "inventory_categories", label: "Asset Categories", category: "Asset" },
+  { key: "inventory", label: "Asset Inventory", category: "Asset" },
+  {
+    key: "inventory_assignments",
+    label: "Assign Employee",
+    category: "Asset",
+  },
+  { key: "inventory_return", label: "Asset Return", category: "Asset" },
+  { key: "inventory_replace", label: "Asset Replace", category: "Asset" },
+  {
+    key: "employee_schedule",
+    label: "Employee Schedule",
+    category: "Employee",
+  },
+  { key: "attendance", label: "Attendance Management", category: "Attendance" },
+  { key: "leave", label: "Leave Management", category: "Leave" },
+  { key: "basicsalary", label: "Basic Salary", category: "Payroll" },
+  { key: "overtime", label: "Overtime", category: "Payroll" },
+  { key: "allowance_rule", label: "Allowances", category: "Payroll" },
+  { key: "commission", label: "Commission", category: "Payroll" },
+  { key: "deduction", label: "Deduction", category: "Payroll" },
+  { key: "advance", label: "Advance Payment", category: "Payroll" },
+  { key: "late", label: "Late", category: "Payroll" },
+  { key: "absent", label: "Absent", category: "Payroll" },
+  { key: "early_out", label: "Early Out", category: "Payroll" },
+  { key: "early_in", label: "Early In", category: "Payroll" },
+  { key: "epf_etf", label: "EPF & ETF", category: "Payroll" },
+  { key: "salary_sheet", label: "Paysheet", category: "Payroll" },
+  { key: "loan", label: "Loan", category: "Payroll" },
+  { key: "branch", label: "Branch", category: "Payroll System setup" },
+  { key: "department", label: "Department", category: "Payroll System setup" },
+  {
+    key: "designation",
+    label: "Designation",
+    category: "Payroll System setup",
+  },
+  {
+    key: "employee_type",
+    label: "Employee Type",
+    category: "Payroll System setup",
+  },
+  {
+    key: "holiday_type",
+    label: "Holiday Type",
+    category: "Payroll System setup",
+  },
+  {
+    key: "deduction_option",
+    label: "Deduction Type",
+    category: "Payroll System setup",
+  },
+  { key: "shift", label: "Shift Management", category: "Payroll System setup" },
+  { key: "loan_option", label: "Loan Type", category: "Payroll System setup" },
+  {
+    key: "commission_type",
+    label: "Commission Type",
+    category: "Payroll System setup",
+  },
+  {
+    key: "advance_option",
+    label: "Advance Type",
+    category: "Payroll System setup",
+  },
+  {
+    key: "payment_method",
+    label: "Payment Method",
+    category: "Payroll System setup",
+  },
+  { key: "leave_type", label: "Leave Type", category: "Payroll System setup" },
+  {
+    key: "overtime_setting",
+    label: "OverTime Settings",
+    category: "Payroll System setup",
+  },
+  {
+    key: "late_deduction",
+    label: "Late deduction",
+    category: "Payroll System setup",
+  },
+  {
+    key: "early_out_deduction",
+    label: "Early Out Deduction",
+    category: "Payroll System setup",
+  },
+  {
+    key: "early_in_allowance",
+    label: "Early In Allowance",
+    category: "Payroll System setup",
+  },
+  {
+    key: "custom_fields",
+    label: "Employee Custom Fields",
+    category: "Payroll System setup",
+  },
+  {
+    key: "incentive_types",
+    label: "Incentive Type",
+    category: "Payroll System setup",
+  },
+
+  {
+    key: "reports_employee",
+    label: "Employee Details Report",
+    category: "Reports",
+  },
+  {
+    key: "reports_attendance",
+    label: "Attendance Report",
+    category: "Reports",
+  },
+  {
+    key: "reports_fingerprint",
+    label: "Fingerprint Report",
+    category: "Reports",
+  },
+  { key: "reports_leave", label: "Leave Report", category: "Reports" },
+  {
+    key: "reports_employee_schedule",
+    label: "Employee Schedule Report",
+    category: "Reports",
+  },
+  {
+    key: "reports_employee_promotion",
+    label: "Employee Promotion Report",
+    category: "Reports",
+  },
+  { key: "reports_epf", label: "EPF Report", category: "Reports" },
+  { key: "reports_etf", label: "ETF Report", category: "Reports" },
+  { key: "reports_loan", label: "Loan Report", category: "Reports" },
+  {
+    key: "reports_loan_installments",
+    label: "Loan Installments Report",
+    category: "Reports",
+  },
+  { key: "reports_overtime", label: "Overtime Report", category: "Reports" },
+  { key: "reports_allowance", label: "Allowance Report", category: "Reports" },
+  {
+    key: "reports_monthly_salary",
+    label: "Monthly Salary Report",
+    category: "Reports",
+  },
+  {
+    key: "reports_basicsalary",
+    label: "Basic Salary Report",
+    category: "Reports",
+  },
+  { key: "reports_deduction", label: "Deduction Report", category: "Reports" },
+  {
+    key: "reports_commission",
+    label: "Commission Report",
+    category: "Reports",
+  },
+  { key: "reports_advance", label: "Advance Report", category: "Reports" },
+];
+
+const ACTIONS = [
+  { id: "view", label: "View" },
+  { id: "create", label: "Create" },
+  { id: "edit", label: "Edit" },
+  { id: "delete", label: "Delete" },
+  { id: "approve", label: "Approve / Reject" },
+  { id: "manage", label: "Manage" },
+];
+
+const APPROVAL_MODULES = [
+  "leave",
+  "overtime",
+  "late",
+  "absent",
+  "early_out",
+  "loan",
+];
+
+module.exports = { PAGE_MODULES, ACTIONS, APPROVAL_MODULES };

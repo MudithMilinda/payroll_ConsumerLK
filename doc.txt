@@ -1,0 +1,766 @@
+for the Fp machine 
+
+CREATE TABLE IF NOT EXISTS attendance_raw_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    machine_id INT DEFAULT 1,
+    employee_id INT DEFAULT NULL,
+    card_id VARCHAR(50) NOT NULL,
+    log_time DATETIME NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE SET NULL,
+    UNIQUE KEY unique_log (machine_id, card_id, log_time)
+);
+CREATE TABLE IF NOT EXISTS fingerprint_machines (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    ip_address VARCHAR(100) NOT NULL,
+    username VARCHAR(100) NOT NULL,
+    password VARCHAR(100) NOT NULL,
+    status ENUM('active', 'inactive') DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO `permissions`(`name`, `label`) VALUES ('manage_holidaytype','manage_holidaytype');
+
+INSERT INTO role_permissions (role, permission_id)
+SELECT 'admin', p.id
+FROM permissions p
+LEFT JOIN role_permissions rp 
+    ON rp.permission_id = p.id AND rp.role = 'admin'
+WHERE rp.permission_id IS NULL;
+
+CREATE TABLE holiday_types (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    
+    created_by INT,
+    updated_by INT,
+    
+    CONSTRAINT fk_holiday_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_holiday_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+ALTER TABLE holiday_types ENGINE=InnoDB;
+ALTER TABLE public_holidays ENGINE=InnoDB;
+
+ALTER TABLE public_holidays
+ADD COLUMN holiday_type_id INT NULL AFTER name,
+ADD CONSTRAINT fk_public_holidays_holiday_type
+FOREIGN KEY (holiday_type_id) REFERENCES holiday_types(id)
+ON UPDATE CASCADE
+ON DELETE SET NULL;
+
+
+ALTER TABLE public_holidays
+DROP COLUMN is_poya,
+DROP COLUMN is_national;
+
+ALTER TABLE public_holidays
+ADD COLUMN updated_at TIMESTAMP 
+DEFAULT CURRENT_TIMESTAMP 
+ON UPDATE CURRENT_TIMESTAMP;
+
+ALTER TABLE overtime_settings 
+ADD COLUMN day_type ENUM('normal', 'sunday', 'holiday') DEFAULT 'normal' AFTER overtime_type,
+ADD COLUMN holiday_type_id INT NULL AFTER day_type,
+ADD CONSTRAINT fk_ot_holiday_type FOREIGN KEY (holiday_type_id) REFERENCES holiday_types(id);
+
+
+ALTER TABLE overtime_settings
+DROP INDEX unique_dept_type,
+ADD UNIQUE KEY unique_dept_type (department_id, overtime_type, day_type, holiday_type_id);
+
+ALTER TABLE company_settings
+ADD COLUMN probation_months INT DEFAULT 6,
+ADD COLUMN nopay_calculation_type ENUM('absent_rate', 'basic_ratio') DEFAULT 'basic_ratio';
+
+ALTER TABLE leaves DROP INDEX unique_leaves;
+
+ALTER TABLE leave_types 
+ADD COLUMN is_prorated BOOLEAN DEFAULT FALSE;
+
+----------------------------------------
+CREATE TABLE leave_type_proration (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    leave_type_id INT NOT NULL,
+    eligible_from_month  INT NOT NULL COMMENT '1=Jan, 2=Feb, ..., 12=Dec',
+    eligible_days INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_type_month (leave_type_id, joining_month),
+    FOREIGN KEY (leave_type_id) REFERENCES leave_types(id) ON DELETE CASCADE
+);--------------------------------------
+CREATE TABLE leave_type_proration (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    leave_type_id INT NOT NULL,
+    eligible_from_month INT NOT NULL COMMENT '1=Jan, 2=Feb, ..., 12=Dec',
+    eligible_days INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    
+    UNIQUE KEY unique_type_month (leave_type_id, eligible_from_month),
+
+    FOREIGN KEY (leave_type_id) 
+    REFERENCES leave_types(id) 
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+ALTER TABLE epf_etf_contributions
+ADD COLUMN absent_amount DECIMAL(10,2) DEFAULT 0 AFTER worked_days;
+---------------------------------------------------------------------------------------------------------------------------------------
+-- Biometric Attendance Synchronization Adjustments
+ALTER TABLE attendance_raw_logs
+ADD COLUMN is_processed TINYINT(1) DEFAULT 0,
+ADD COLUMN processed_at DATETIME NULL,
+ADD COLUMN process_status ENUM('pending','processed','conflict','ignored') DEFAULT 'pending',
+ADD COLUMN attendance_id INT NULL,
+ADD COLUMN shift_id INT NULL,
+ADD COLUMN shift_sequence INT NULL;
+
+CREATE TABLE IF NOT EXISTS attendance_sessions (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT NOT NULL,
+    attendance_id INT NULL,
+    shift_id INT NULL,
+    shift_sequence INT DEFAULT 1,
+    work_date DATE NOT NULL,
+    session_in DATETIME NOT NULL,
+    session_out DATETIME NULL,
+    duration_minutes INT DEFAULT 0,
+    source_type ENUM('biometric','manual','adjustment') DEFAULT 'biometric',
+    status ENUM('complete','incomplete','conflict') DEFAULT 'complete',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+-- Ignore if already present
+SET @dbname = DATABASE();
+SET @tablename = 'attendance';
+SET @columnname = 'source_type';
+SET @preparedStatement = (SELECT IF(
+  (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE
+      (table_name = @tablename)
+      AND (table_schema = @dbname)
+      AND (column_name = @columnname)
+  ) > 0,
+  "SELECT 1",
+  "ALTER TABLE attendance ADD COLUMN source_type ENUM('manual','biometric','adjustment') DEFAULT 'manual', ADD COLUMN attendance_status ENUM('present','absent','half_day','incomplete','conflict','unscheduled') DEFAULT 'present', ADD COLUMN processed_at DATETIME NULL"
+));
+PREPARE alterIfNotExists FROM @preparedStatement;
+EXECUTE alterIfNotExists;
+DEALLOCATE PREPARE alterIfNotExists;
+
+-- Ignore Index error natively by dropping it first if needed, though typically IGNORE handles it. Let's do standard:
+CREATE UNIQUE INDEX uniq_employee_date_shift_seq ON attendance(employee_id, date, shift_id, shift_sequence);
+
+SET @tablename2 = 'employee_schedules';
+SET @columnname2 = 'shift_sequence';
+SET @preparedStatement2 = (SELECT IF(
+  (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE
+      (table_name = @tablename2)
+      AND (table_schema = @dbname)
+      AND (column_name = @columnname2)
+  ) > 0,
+  "SELECT 1",
+  "ALTER TABLE employee_schedules ADD COLUMN shift_sequence INT DEFAULT 1"
+));
+PREPARE alterIfNotExists2 FROM @preparedStatement2;
+EXECUTE alterIfNotExists2;
+DEALLOCATE PREPARE alterIfNotExists2;
+
+SET @tablename3 = 'employees';
+SET @columnname3 = 'card_id';
+SET @preparedStatement3 = (SELECT IF(
+  (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE
+      (table_name = @tablename3)
+      AND (table_schema = @dbname)
+      AND (column_name = @columnname3)
+  ) > 0,
+  "SELECT 1",
+  "ALTER TABLE employees ADD COLUMN card_id VARCHAR(50) DEFAULT NULL"
+));
+PREPARE alterIfNotExists3 FROM @preparedStatement3;
+EXECUTE alterIfNotExists3;
+DEALLOCATE PREPARE alterIfNotExists3;
+
+ALTER TABLE monthly_salaries ADD COLUMN tax_amount DECIMAL(15,2) DEFAULT 0.00 AFTER total_allowances;
+
+ALTER TABLE company_settings 
+ADD COLUMN is_tax TINYINT DEFAULT 0;
+
+ALTER TABLE users 
+ADD COLUMN allow_multi_device_login TINYINT(1) NOT NULL DEFAULT 0 AFTER status;
+
+
+CREATE TABLE IF NOT EXISTS attendance_day_type_summary (
+    id           INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id  INT          NOT NULL,
+    month        TINYINT      NOT NULL COMMENT 'Salary-period month (1-12)',
+    year         SMALLINT     NOT NULL COMMENT 'Salary-period year',
+    period_start DATE         NOT NULL COMMENT 'Salary period start date',
+    period_end   DATE         NOT NULL COMMENT 'Salary period end date',
+
+    -- Mon-Sat (non-holiday) present counts
+    normal_days  INT          NOT NULL DEFAULT 0 COMMENT 'Distinct present dates Mon-Sat, non-holiday',
+    normal_shifts INT         NOT NULL DEFAULT 0 COMMENT 'Total present shift records Mon-Sat, non-holiday',
+
+    -- Sunday (non-holiday) present counts
+    sunday_days  INT          NOT NULL DEFAULT 0 COMMENT 'Distinct present Sunday dates, non-holiday',
+    sunday_shifts INT         NOT NULL DEFAULT 0 COMMENT 'Total present shift records on Sundays, non-holiday',
+
+    -- Public Holiday present counts (includes holidays that fall on Sunday)
+    holiday_days  INT         NOT NULL DEFAULT 0 COMMENT 'Distinct present dates on public holidays',
+    holiday_shifts INT        NOT NULL DEFAULT 0 COMMENT 'Total present shift records on public holidays',
+
+    created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+
+    UNIQUE KEY uq_emp_month_year (employee_id, month, year),
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE ON UPDATE CASCADE
+
+);
+
+ALTER TABLE epf_etf_contributions
+    ADD COLUMN IF NOT EXISTS is_manual_override TINYINT NOT NULL DEFAULT 0
+        COMMENT '1 = manually overridden Basic Base, 0 = auto-calculated';
+ALTER TABLE epf_etf_contributions ADD COLUMN is_manual_override TINYINT NOT NULL DEFAULT 0 COMMENT '1 = manually overridden Basic Base, 0 = auto-calculated';
+
+
+
+
+
+
+
+
+-- 1. Asset Categories (Master Table)
+CREATE TABLE IF NOT EXISTS asset_categories (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    category_name VARCHAR(100) NOT NULL,
+    description VARCHAR(255),
+    requires_serial_number BOOLEAN DEFAULT TRUE,
+    checklist_template TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. Assets (Inventory Table)
+CREATE TABLE IF NOT EXISTS assets (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    asset_code VARCHAR(50) UNIQUE, 
+    item_name VARCHAR(100),
+    category_id INT,
+    description TEXT,
+    current_status ENUM('Available', 'Assigned', 'Repair', 'Damaged','Lost') DEFAULT 'Available',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (category_id) REFERENCES asset_categories(id) ON DELETE SET NULL
+);
+
+-- 3. Asset Assignments (Transaction Table)
+CREATE TABLE IF NOT EXISTS asset_assignments (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    employee_id INT, 
+    asset_id INT,
+    issue_date DATE,
+    condition_on_issue VARCHAR(255),
+    expected_return_date DATE,
+    actual_return_date DATE NULL,
+    condition_on_return VARCHAR(255) NULL,
+    deduction_amount DECIMAL(10,2) DEFAULT 0.00,
+    note TEXT NULL,
+    qty INT DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+);
+ALTER TABLE `assets` ADD `qty` INT NULL AFTER `current_status`;
+
+
+ALTER TABLE employees ADD COLUMN rating INT DEFAULT 3;
+
+ALTER TABLE allowance_rules 
+        ADD COLUMN include_in_ot TINYINT(1) NOT NULL DEFAULT 0,
+        ADD COLUMN include_in_late TINYINT(1) NOT NULL DEFAULT 0,
+        ADD COLUMN include_in_early_out TINYINT(1) NOT NULL DEFAULT 0,
+        ADD COLUMN include_in_absent TINYINT(1) NOT NULL DEFAULT 0
+
+
+ALTER TABLE allowance_rule_employees 
+        ADD COLUMN amount DECIMAL(10,2) NULL DEFAULT NULL
+
+ALTER TABLE employees ADD COLUMN pending_rejoin_date DATE DEFAULT NULL;
+
+ALTER TABLE `employees` ADD `earlier_joined_date` DATE NULL AFTER `pending_rejoin_date`;
+
+
+
+CREATE TABLE `employee_rejoins` (
+  `id` INT(11) NOT NULL AUTO_INCREMENT,
+  `employee_id` INT(11) NOT NULL,
+  `requested_by` INT(11) NOT NULL,
+  `rejoin_date` DATE NOT NULL,
+  `status` ENUM('pending', 'approved', 'rejected') DEFAULT 'pending',
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),
+  `actioned_by` INT(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `employee_id` (`employee_id`),
+  KEY `requested_by` (`requested_by`),
+  KEY `actioned_by` (`actioned_by`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+ALTER TABLE company_settings
+        ADD COLUMN max_employees INT NULL DEFAULT NULL
+        COMMENT 'Maximum total employee count allowed. NULL = unlimited.'
+        
+
+INSERT INTO permissions (name, label) 
+VALUES ('manage_commissionoptions', 'Manage Commission Type');
+        
+CREATE TABLE commission_types (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+
+CREATE TABLE employee_promotion (
+  id              INT AUTO_INCREMENT PRIMARY KEY,
+  employee_id     INT NOT NULL,
+  branchId        INT,
+  departmentId    INT,
+  designationId   INT,
+  basic_salary    DECIMAL(12,2),
+  effective_date  DATE NOT NULL,
+  end_date        DATE NULL,
+  change_type     VARCHAR(50) NOT NULL DEFAULT 'Initial',
+  reason          VARCHAR(255),
+  created_by      INT,
+  created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (employee_id) REFERENCES employees(id),
+  FOREIGN KEY (branchId) REFERENCES branches(id),
+  FOREIGN KEY (departmentId) REFERENCES departments(id),
+  FOREIGN KEY (designationId) REFERENCES designations(id)
+);
+
+-- backfill වෙන්න ඕන employees කී දෙනෙක් ඉන්නවද කියලා පෙන්නනවා
+SELECT e.id, e.employeeId, CONCAT(e.firstName,' ',e.lastName) AS name, e.dateJoined
+FROM employees e
+WHERE NOT EXISTS (SELECT 1 FROM employee_promotion ep WHERE ep.employee_id = e.id);
+
+INSERT INTO employee_promotion
+  (employee_id, branchId, departmentId, designationId, basic_salary, effective_date, end_date, change_type, reason, created_by)
+SELECT
+  e.id,
+  e.branchId,
+  e.departmentId,
+  e.designationId,
+  NULL,               -- create route එකේත් basic_salary NULL දාන්නේ, ඒකට consistent විදිහට
+  e.dateJoined,
+  NULL, 
+  'Initial',
+  'Backfilled for existing employee',
+  NULL
+FROM employees e
+WHERE NOT EXISTS (
+  SELECT 1 FROM employee_promotion ep WHERE ep.employee_id = e.id
+);
+
+
+
+
+ALTER TABLE shifts 
+ADD COLUMN sunday_start_time TIME NULL, 
+ADD COLUMN sunday_end_time TIME NULL;
+
+
+ CREATE TABLE IF NOT EXISTS role_permissions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        role VARCHAR(50) NOT NULL,
+        permission_key VARCHAR(100) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_role_permission (role, permission_key),
+        FOREIGN KEY (role) REFERENCES roles(name) ON DELETE CASCADE
+      )
+
+ALTER TABLE leaves 
+ADD COLUMN day_type VARCHAR(20) NOT NULL DEFAULT 'full' AFTER leave_type_id;
+
+ALTER TABLE leaves 
+MODIFY COLUMN total_days DECIMAL(4,1) NOT NULL DEFAULT 0;
+
+ALTER TABLE leave_types 
+MODIFY COLUMN days DECIMAL(5,1) DEFAULT 0;
+
+ALTER TABLE leave_type_proration 
+MODIFY COLUMN eligible_days DECIMAL(5,1) DEFAULT 0;
+
+ALTER TABLE employees 
+ADD COLUMN epf_applicable_month VARCHAR(7) NULL AFTER epfNo;
+
+CREATE TABLE IF NOT EXISTS custom_fields (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        field_name VARCHAR(255) NOT NULL,
+        field_type VARCHAR(50) NOT NULL, -- e.g., 'text', 'dropdown', 'checkbox', 'file'
+        tab_assignment VARCHAR(100) NOT NULL, -- e.g., 'Personal Info', 'Employment'
+        options JSON DEFAULT NULL, -- to store dropdown/radio options as an array
+        is_required BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `;
+    CREATE TABLE IF NOT EXISTS employee_custom_values (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        employee_id INT NOT NULL, 
+        custom_field_id INT NOT NULL,
+        field_value TEXT, -- stores the text or stringified JSON or file URL
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (custom_field_id) REFERENCES custom_fields(id) ON DELETE CASCADE,
+        UNIQUE KEY unique_emp_field (employee_id, custom_field_id)
+      )
+    `;
+
+CREATE TABLE IF NOT EXISTS `incentive_types` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(100) NOT NULL,
+  `description` text DEFAULT NULL,
+  `also_deduct` tinyint(1) DEFAULT 0,
+  `is_active` tinyint(1) DEFAULT 1,
+  `created_at` timestamp DEFAULT current_timestamp(),
+  `updated_at` timestamp DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `created_by` int(11) DEFAULT NULL,
+  `updated_by` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB;
+
+
+ALTER TABLE company_settings
+  ADD COLUMN license_start_date DATE NULL AFTER renewal_date,
+  ADD COLUMN license_end_date DATE NULL AFTER license_start_date;
+
+
+-- Make sure these columns exist on company_settings (skip if already added earlier)
+ALTER TABLE company_settings
+  ADD COLUMN IF NOT EXISTS license_start_date DATE NULL,
+  ADD COLUMN IF NOT EXISTS license_end_date DATE NULL;
+
+-- New table: keeps a row every time the license period is changed,
+-- so past renewals can be reviewed later.
+CREATE TABLE IF NOT EXISTS license_history (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  license_start_date DATE NULL,
+  license_end_date DATE NULL,
+  changed_by INT NULL,
+  changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_license_history_user FOREIGN KEY (changed_by) REFERENCES users(id)
+);
+
+
+CREATE TABLE IF NOT EXISTS activity_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id INT NULL,
+  user_name VARCHAR(255) NOT NULL,
+  user_email VARCHAR(255) NULL,
+  user_role VARCHAR(100) NULL,
+  action VARCHAR(20) NOT NULL,
+  resource VARCHAR(255) NOT NULL,
+  record_id VARCHAR(100) NULL,
+  details JSON NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  INDEX idx_activity_logs_created_at (created_at),
+  INDEX idx_activity_logs_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `basic_salary_incentives` (
+  `id` INT AUTO_INCREMENT,
+  `basic_salary_id` INT NOT NULL,
+  `incentive_type_id` INT NOT NULL,
+  `amount` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  FOREIGN KEY (`basic_salary_id`) REFERENCES `basic_salaries`(`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`incentive_type_id`) REFERENCES `incentive_types`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+
+ALTER TABLE attendance
+  ADD COLUMN early_in_minutes INT NOT NULL DEFAULT 0 AFTER early_leave_minutes;
+
+ALTER TABLE company_settings
+  ADD COLUMN early_in_calculation_type VARCHAR(10) NOT NULL DEFAULT 'tier'
+  AFTER early_out_calculation_type;
+
+CREATE TABLE IF NOT EXISTS early_in_deductions (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  start_minutes INT NOT NULL,
+  end_minutes INT NULL, -- NULL = open-ended (Infinity)
+  amount DECIMAL(10,2) NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS early_in_records (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  employee_id INT NOT NULL,
+  shift_id INT NULL,
+  date DATE NOT NULL,
+  month_year DATE NOT NULL,
+  deduction_value DECIMAL(10,2) NOT NULL DEFAULT 0, -- minutes
+  rate DECIMAL(10,2) NOT NULL DEFAULT 0,
+  amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending | approved | rejected
+  is_manual TINYINT(1) NOT NULL DEFAULT 0,
+  created_by INT NULL,
+  updated_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_emp_date_shift (employee_id, date, shift_id),
+  CONSTRAINT fk_early_in_employee FOREIGN KEY (employee_id) REFERENCES employees(id),
+  CONSTRAINT fk_early_in_shift FOREIGN KEY (shift_id) REFERENCES shifts(id)
+);
+
+ALTER TABLE users 
+  ADD COLUMN failed_login_attempts INT NOT NULL DEFAULT 0,
+  ADD COLUMN lock_until DATETIME NULL;
+
+ALTER TABLE users
+  ADD COLUMN active_token VARCHAR(500) NULL,
+  ADD COLUMN active_token_expires DATETIME NULL;
+
+ALTER TABLE users
+  ADD COLUMN session_started_at DATETIME NULL,
+  ADD COLUMN session_last_active DATETIME NULL,
+  ADD COLUMN session_ip VARCHAR(64) NULL,
+  ADD COLUMN session_user_agent VARCHAR(512) NULL;
+
+ALTER TABLE allowance_rule_employees
+  ADD COLUMN effective_from DATE NULL DEFAULT NULL;
+
+ALTER TABLE company_settings
+  ADD COLUMN loan_deduction_mode ENUM('manual', 'auto') NOT NULL DEFAULT 'manual'
+  AFTER is_tax;
+
+
+ALTER TABLE leaves
+  ADD COLUMN transfer_to_employee_id INT NULL DEFAULT NULL AFTER reason,
+  ADD COLUMN work_transfer_notes TEXT NULL DEFAULT NULL AFTER transfer_to_employee_id;
+  
+ALTER TABLE leaves
+  ADD CONSTRAINT fk_leaves_transfer_employee
+  FOREIGN KEY (transfer_to_employee_id) REFERENCES employees(id)
+  ON DELETE SET NULL;
+
+  ALTER TABLE loans
+ADD CONSTRAINT uq_loans_loanID UNIQUE (loanID);
+
+CREATE TABLE IF NOT EXISTS employee_employment_periods (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NULL,
+    period_type ENUM('initial', 'rejoin') NOT NULL DEFAULT 'initial',
+    deactivation_reason VARCHAR(255) NULL,
+    notes TEXT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+
+    open_period_employee_id INT GENERATED ALWAYS AS (
+        CASE
+            WHEN end_date IS NULL THEN employee_id
+            ELSE NULL
+        END
+    ) STORED,
+
+    CONSTRAINT fk_employment_period_employee
+        FOREIGN KEY (employee_id) REFERENCES employees(id)
+        ON DELETE CASCADE,
+
+    INDEX idx_employee_employment_dates (employee_id, start_date, end_date),
+    UNIQUE KEY uq_one_open_employment_period (open_period_employee_id)
+) ENGINE=InnoDB;
+
+ALTER TABLE users 
+ADD COLUMN allow_multi_device_login TINYINT(1) NOT NULL DEFAULT 0 AFTER status;
+
+ALTER TABLE shifts
+ADD COLUMN shift_code VARCHAR(20) NULL AFTER name;
+
+ALTER TABLE company_settings
+ADD COLUMN date_format VARCHAR(20) NOT NULL DEFAULT 'YYYY-MM-DD';
+
+ALTER TABLE employees
+ADD COLUMN nickname VARCHAR(100) NULL AFTER lastName;
+
+
+CREATE TABLE IF NOT EXISTS salary_cycles (
+  id INT NOT NULL AUTO_INCREMENT,
+  name VARCHAR(100) NOT NULL,
+  cycle_type ENUM('monthly','semi_monthly','custom') NOT NULL DEFAULT 'monthly',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_by INT NULL,
+  updated_by INT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_salary_cycles_name (name),
+  KEY idx_salary_cycles_active (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS salary_cycle_periods (
+  id INT NOT NULL AUTO_INCREMENT,
+  salary_cycle_id INT NOT NULL,
+  period_order TINYINT UNSIGNED NOT NULL,
+  start_day TINYINT UNSIGNED NOT NULL,
+  end_day TINYINT UNSIGNED NULL,
+  end_of_month TINYINT(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_cycle_period_order (salary_cycle_id, period_order),
+  CONSTRAINT fk_salary_cycle_period_cycle FOREIGN KEY (salary_cycle_id)
+    REFERENCES salary_cycles(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+ALTER TABLE company_settings
+ADD COLUMN permission_management_mode VARCHAR(20) NOT NULL DEFAULT 'role';
+
+CREATE TABLE IF NOT EXISTS user_branch_feature_permissions (
+  user_id INT NOT NULL,
+  feature_key VARCHAR(100) NOT NULL,
+  branch_id INT NOT NULL,
+
+  PRIMARY KEY (user_id, feature_key, branch_id),
+
+  INDEX idx_ubfp_user_feature (user_id, feature_key),
+  INDEX idx_ubfp_branch (branch_id),
+
+  CONSTRAINT fk_ubfp_user
+    FOREIGN KEY (user_id) REFERENCES users(id)
+    ON DELETE CASCADE,
+
+  CONSTRAINT fk_ubfp_branch
+    FOREIGN KEY (branch_id) REFERENCES branches(id)
+    ON DELETE CASCADE
+);
+
+ALTER TABLE company_settings
+ADD COLUMN overtime_grace_period INT NOT NULL DEFAULT 0 AFTER grace_period;
+
+ALTER TABLE company_settings
+ADD COLUMN shift_grace_counts_from_scheduled_time TINYINT(1) NOT NULL DEFAULT 0 AFTER grace_period;
+
+ALTER TABLE company_settings
+ADD COLUMN overtime_grace_counts_from_scheduled_time TINYINT(1) NOT NULL DEFAULT 0 AFTER overtime_grace_period;
+
+CREATE TABLE IF NOT EXISTS `tax_settings` (
+  `id` INT NOT NULL PRIMARY KEY,
+  `slabs` TEXT NOT NULL
+);
+
+INSERT IGNORE INTO `tax_settings` (`id`, `slabs`)
+VALUES (
+  1,
+  '[
+    {"from":0,"to":150000,"rate":0,"deduction":0},
+    {"from":150000,"to":233333,"rate":6,"deduction":9000},
+    {"from":233333,"to":275000,"rate":18,"deduction":37000},
+    {"from":275000,"to":316667,"rate":24,"deduction":53500},
+    {"from":316667,"to":358333,"rate":30,"deduction":72500},
+    {"from":358333,"to":null,"rate":36,"deduction":94000}
+  ]'
+);
+
+ALTER TABLE company_settings
+ADD COLUMN allow_multiple_fingerprint_punches TINYINT(1) NOT NULL DEFAULT 0;
+
+ALTER TABLE attendance
+ADD COLUMN break_in TIME NULL,
+ADD COLUMN break_out TIME NULL;
+
+CREATE TABLE IF NOT EXISTS payslip_design_settings (
+    id INT PRIMARY KEY,
+    design LONGTEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payslip_designs (
+    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    design LONGTEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payslip_design_active (
+    id INT PRIMARY KEY,
+    design_id INT NULL
+);
+
+INSERT IGNORE INTO payslip_design_active (id, design_id)
+
+VALUES (1, NULL);
+
+CREATE TABLE IF NOT EXISTS probation_leave_settings (
+    id INT PRIMARY KEY,
+    enabled TINYINT(1) NOT NULL DEFAULT 0,
+    period VARCHAR(10) NOT NULL DEFAULT 'monthly',
+    unit VARCHAR(10) NOT NULL DEFAULT 'days',
+    allowance DECIMAL(6,1) NOT NULL DEFAULT 0,
+    carry_forward TINYINT(1) NOT NULL DEFAULT 0
+);
+
+VALUES (1, NULL);
+
+CREATE TABLE IF NOT EXISTS user_favorite_reports (
+  id INT NOT NULL AUTO_INCREMENT,
+  user_id INT NOT NULL,
+  report_id INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_user_favorite_report (user_id, report_id),
+  INDEX idx_user_favorite_reports_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+
+ALTER TABLE employees
+ADD COLUMN IF NOT EXISTS whatsapp_number VARCHAR(20) NULL AFTER phone;
+
+
+CREATE TABLE IF NOT EXISTS whatsapp_settings (
+    id INT PRIMARY KEY,
+    enabled TINYINT(1) NOT NULL DEFAULT 0
+);
+
+INSERT IGNORE INTO whatsapp_settings (id, enabled)
+VALUES (1, 0);
+
+CREATE TABLE IF NOT EXISTS whatsapp_message_batches (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    message TEXT NOT NULL,
+    scheduled_at DATETIME NOT NULL,
+    attachment_name VARCHAR(255) NULL,
+    attachment_type VARCHAR(150) NULL,
+    attachment_data MEDIUMBLOB NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS whatsapp_message_recipients (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    batch_id BIGINT UNSIGNED NOT NULL,
+    employee_id INT NOT NULL,
+    employee_name VARCHAR(255) NOT NULL,
+    phone VARCHAR(20) NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    error_message VARCHAR(500) NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+
+    INDEX whatsapp_pending (status, batch_id),
+
+    CONSTRAINT whatsapp_batch_fk
+        FOREIGN KEY (batch_id)
+        REFERENCES whatsapp_message_batches(id)
+        ON DELETE CASCADE
+);
