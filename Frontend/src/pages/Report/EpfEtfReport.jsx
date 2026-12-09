@@ -38,15 +38,13 @@ const OVERVIEW_SORT_OPTIONS = [
   { key: "bookBalanceSalary", label: "Book" },
 ];
 const EPF_SORT_OPTIONS = [
-  { key: "employee_id", label: "Emp No" },
-  { key: "epf_no", label: "EPF No" },
   { key: "employee_name", label: "Name" },
-  { key: "worked_days", label: "Working Days" },
-  { key: "employeeEPF", label: "EPF 8%" },
-  { key: "employerEPF", label: "EPF 12%" },
-  { key: "totalContribution", label: "EPF 20%" },
-  { key: "position", label: "Designation" },
-  { key: "nic", label: "NIC" },
+  { key: "nic", label: "National ID" },
+  { key: "epf_no", label: "Member No" },
+  { key: "totalContribution", label: "Total contribution" },
+  { key: "employerEPF", label: "Employer contribution" },
+  { key: "employeeEPF", label: "Employee contribution" },
+  { key: "contributionBase", label: "Total earnings" },
 ];
 const ETF_SORT_OPTIONS = [
   { key: "employee_id", label: "Emp No" },
@@ -213,6 +211,8 @@ const EpfEtfReport = () => {
   const [departmentId, setDepartmentId] = useState("");
   const [paymentMethodId, setPaymentMethodId] = useState("");
   const [salaryTypeId, setSalaryTypeId] = useState("");
+  const [epfChequeNo, setEpfChequeNo] = useState("");
+  const [epfBankBranch, setEpfBankBranch] = useState("");
 
   // Mobile / tablet: filter panel is collapsed by default
   const [showFilters, setShowFilters] = useState(false);
@@ -323,7 +323,9 @@ const EpfEtfReport = () => {
 
   const safeNum = v => Number(v) || 0;
   const formatCur = a => safeNum(a).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const formatEarnings = value => value == null || value === "" ? "—" : formatCur(value);
   const getFirstNameInitials = (n) => !n ? "" : n.split(" ").filter(Boolean).map(p => p[0].toUpperCase()).join(".");
+  const epfEmployeeName = (emp) => [emp.last_name, getFirstNameInitials(emp.first_name)].filter(Boolean).join(' ') || '-';
 
   const filteredEpfDataRaw = useMemo(() => {
     const dataWithAmount = epfData.filter(e => safeNum(e.employeeEPF) > 0 || safeNum(e.employerEPF) > 0 || safeNum(e.totalContribution) > 0);
@@ -337,14 +339,15 @@ const EpfEtfReport = () => {
 
   const valueGettersEPF = useMemo(() => ({
     employee_id: (emp) => safeNum(emp.employee_id),
-    epf_no: (emp) => safeNum(emp.epf_no),
-    employee_name: (emp) => `${getFirstNameInitials(emp.first_name)}.${emp.last_name}`,
+    epf_no: (emp) => emp.epf_no || '',
+    employee_name: (emp) => epfEmployeeName(emp),
     worked_days: (emp) => safeNum(emp.worked_days),
     employeeEPF: (emp) => safeNum(emp.employeeEPF),
     employerEPF: (emp) => safeNum(emp.employerEPF),
     totalContribution: (emp) => safeNum(emp.totalContribution),
     position: (emp) => emp.position || "",
     nic: (emp) => emp.nic || "",
+    contributionBase: (emp) => emp.contributionBase == null ? -1 : safeNum(emp.contributionBase),
   }), []);
 
   const valueGettersETF = useMemo(() => ({
@@ -364,7 +367,8 @@ const EpfEtfReport = () => {
     empEPF: filteredEpfData.reduce((s, e) => s + safeNum(e.employeeEPF), 0),
     erEPF: filteredEpfData.reduce((s, e) => s + safeNum(e.employerEPF), 0),
     total: filteredEpfData.reduce((s, e) => s + safeNum(e.totalContribution), 0),
-    days: filteredEpfData.reduce((s, e) => s + safeNum(e.worked_days), 0)
+    days: filteredEpfData.reduce((s, e) => s + safeNum(e.worked_days), 0),
+    earnings: filteredEpfData.some(e => e.contributionBase == null || e.contributionBase === '') ? null : filteredEpfData.reduce((s, e) => s + safeNum(e.contributionBase), 0)
   }), [filteredEpfData]);
 
   const totalsETF = useMemo(() => ({
@@ -509,41 +513,41 @@ const EpfEtfReport = () => {
       [{ v: "EPF CONTRIBUTION REPORT", s: { font: { bold: true, sz: 12 }, alignment: { horizontal: "center" } } }],
       [{ v: `Month: ${displayMonth}`, s: { font: { italic: true }, alignment: { horizontal: "center" } } }],
       [{ v: `Branch: ${selectedLabels.branch} | Dept: ${selectedLabels.dept} | Salary: ${selectedLabels.salaryType} | Payment Method: ${selectedLabels.payMethod} | Type: ${reportType.toUpperCase()}`, s: { alignment: { horizontal: "center" } } }],
+      [{ v: `Cheque No: ${epfChequeNo || '-'} | Bank and Branch: ${epfBankBranch || '-'}` }],
       [],
     ];
 
     const excelRows = filteredEpfData.map((emp, idx) => ({
-      "#": idx + 1,
-      "Emp No": emp.employee_id,
-      "EPF No": emp.epf_no || "-",
-      "Employee Name": `${getFirstNameInitials(emp.first_name)}.${emp.last_name}`,
-      "Working Days/ Shifts": safeNum(emp.worked_days),
-      "EPF 8%": safeNum(emp.employeeEPF),
-      "EPF 12%": safeNum(emp.employerEPF),
-      "EPF 20%": safeNum(emp.totalContribution),
-      "Designation": emp.position || "-",
-      "NIC": emp.nic || "-",
+      "No": idx + 1,
+      "Employee's Name": epfEmployeeName(emp),
+      "National ID No": emp.nic || "-",
+      "Member No": emp.epf_no || "-",
+      "Contribution Total": safeNum(emp.totalContribution),
+      "Employer": safeNum(emp.employerEPF),
+      "Employee": safeNum(emp.employeeEPF),
+      "Total Earnings (Rs)": emp.contributionBase == null || emp.contributionBase === '' ? '—' : safeNum(emp.contributionBase),
     }));
 
     const grandTotalRow = {
-      "#": "GRAND TOTAL", "Emp No": "", "EPF No": "", "Employee Name": "", "Working Days/ Shifts": "",
-      "EPF 8%": totalsEPF.empEPF, "EPF 12%": totalsEPF.erEPF, "EPF 20%": totalsEPF.total,
-      "Designation": "", "NIC": "",
+      "No": "TOTAL", "Employee's Name": "", "National ID No": "", "Member No": "",
+      "Contribution Total": totalsEPF.total, "Employer": totalsEPF.erEPF, "Employee": totalsEPF.empEPF,
+      "Total Earnings (Rs)": totalsEPF.earnings == null ? '—' : totalsEPF.earnings,
     };
 
     const workbook = XLSX.utils.book_new();
     const worksheet = XLSX.utils.aoa_to_sheet(headerInfo);
     worksheet["!merges"] = [
-      { s: { r: 0, c: 0 }, e: { r: 0, c: 9 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 9 } },
-      { s: { r: 2, c: 0 }, e: { r: 2, c: 9 } }, { s: { r: 3, c: 0 }, e: { r: 3, c: 9 } },
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+      { s: { r: 2, c: 0 }, e: { r: 2, c: 7 } }, { s: { r: 3, c: 0 }, e: { r: 3, c: 7 } },
+      { s: { r: 4, c: 0 }, e: { r: 4, c: 7 } },
     ];
-    XLSX.utils.sheet_add_json(worksheet, excelRows, { origin: "A6", skipHeader: false });
+    XLSX.utils.sheet_add_json(worksheet, excelRows, { origin: "A7", skipHeader: false });
     XLSX.utils.sheet_add_json(worksheet, [grandTotalRow], { origin: -1, skipHeader: true });
-    worksheet["!cols"] = [{ wch: 15 }, { wch: 10 }, { wch: 10 }, { wch: 25 }, { wch: 12 }, { wch: 15 }, { wch: 15 }, { wch: 15 }, { wch: 20 }, { wch: 18 }];
+    worksheet["!cols"] = [{ wch: 8 }, { wch: 30 }, { wch: 18 }, { wch: 13 }, { wch: 19 }, { wch: 17 }, { wch: 17 }, { wch: 20 }];
 
     const range = XLSX.utils.decode_range(worksheet["!ref"]);
     for (let C = range.s.c; C <= range.e.c; ++C) {
-      const headerCell = XLSX.utils.encode_cell({ r: 5, c: C });
+      const headerCell = XLSX.utils.encode_cell({ r: 6, c: C });
       if (worksheet[headerCell]) worksheet[headerCell].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "334155" } }, alignment: { horizontal: "center" } };
       const totalCell = XLSX.utils.encode_cell({ r: range.e.r, c: C });
       if (worksheet[totalCell]) worksheet[totalCell].s = { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: C === 7 ? "312E81" : "0F172A" } }, alignment: { horizontal: C > 4 ? "right" : "center" } };
@@ -832,14 +836,20 @@ const EpfEtfReport = () => {
                     <div className={labelItem}><span>Payment:</span><span className="text-black break-words">{selectedLabels.payMethod}</span></div>
                     <div className={labelItem}><span>Type:</span><span className="text-black break-words">{reportType.replace('_', ' ')}</span></div>
                   </div>
+                  <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                    <label>Cheque No: <input aria-label="Cheque number" value={epfChequeNo} onChange={e => setEpfChequeNo(e.target.value)} className="print:hidden ml-1 rounded border border-slate-300 px-2 py-1" placeholder="Optional" /><span className="hidden print:inline"> {epfChequeNo || '—'}</span></label>
+                    <label>Bank and Branch: <input aria-label="Bank and branch" value={epfBankBranch} onChange={e => setEpfBankBranch(e.target.value)} className="print:hidden ml-1 rounded border border-slate-300 px-2 py-1" placeholder="Optional" /><span className="hidden print:inline"> {epfBankBranch || '—'}</span></label>
+                  </div>
+                  <p className="mt-2 text-[10px] text-slate-500">Total earnings show the recorded EPF contribution base. Cheque details are for this report only and are not saved.</p>
+                  {totalsEPF.earnings == null && <p className="mt-1 text-xs text-amber-700">Earnings unavailable for one or more records; total earnings cannot be calculated.</p>}
                 </div>
 
                 {/* Mobile cards */}
                 <MobileCardList
                   rows={filteredEpfData}
                   idOf={(e) => e.employee_id}
-                  titleOf={(e) => `${getFirstNameInitials(e.first_name)}.${e.last_name}`}
-                  subtitleOf={(e) => `Emp No: ${e.employee_id} · EPF No: ${e.epf_no || "-"}`}
+                  titleOf={epfEmployeeName}
+                  subtitleOf={(e) => `Member No: ${e.epf_no || "-"}`}
                   sortOptions={EPF_SORT_OPTIONS}
                   sortConfig={sortConfigEPF}
                   onSort={handleSortEPF}
@@ -848,71 +858,66 @@ const EpfEtfReport = () => {
                   onSelectAll={(checked) => setSelectedEmployeesEPF(checked ? epfData.map(x => x.employee_id) : [])}
                   allSelected={epfData.length > 0 && selectedEmployeesEPF.length === epfData.length}
                   fields={(e) => [
-                    { key: "days", label: "Working Days/ Shifts", value: e.worked_days },
-                    { key: "e8", label: "EPF 8%", value: formatCur(e.employeeEPF) },
-                    { key: "e12", label: "EPF 12%", value: formatCur(e.employerEPF) },
-                    { key: "e20", label: "EPF 20%", value: formatCur(e.totalContribution), tone: "blue" },
-                    { key: "pos", label: "Designation", value: e.position || "-" },
-                    { key: "nic", label: "NIC", value: e.nic || "-" },
-                    { key: "net", label: "Net Total", value: formatCur(e.totalContribution), tone: "net", span2: true },
+                    { key: "nic", label: "National ID No", value: e.nic || "-" },
+                    { key: "member", label: "Member No", value: e.epf_no || "-" },
+                    { key: "total", label: "Total Contribution", value: formatCur(e.totalContribution), tone: "blue" },
+                    { key: "employer", label: "Employer Contribution", value: formatCur(e.employerEPF) },
+                    { key: "employee", label: "Employee Contribution", value: formatCur(e.employeeEPF) },
+                    { key: "earnings", label: "Total Earnings (Rs)", value: formatEarnings(e.contributionBase), tone: "net" },
                   ]}
                   totals={[
-                    { key: "e8", label: "EPF 8%", value: formatCur(totalsEPF.empEPF) },
-                    { key: "e12", label: "EPF 12%", value: formatCur(totalsEPF.erEPF) },
-                    { key: "e20", label: "EPF 20%", value: formatCur(totalsEPF.total), tone: "blue" },
-                    { key: "net", label: "Net Total", value: formatCur(totalsEPF.total), tone: "net" },
+                    { key: "total", label: "Total Contribution", value: formatCur(totalsEPF.total), tone: "blue" },
+                    { key: "employer", label: "Employer Contribution", value: formatCur(totalsEPF.erEPF) },
+                    { key: "employee", label: "Employee Contribution", value: formatCur(totalsEPF.empEPF) },
+                    { key: "earnings", label: "Total Earnings (Rs)", value: formatEarnings(totalsEPF.earnings), tone: "net" },
                   ]}
                 />
 
                 {/* Table (md and up, and print) */}
                 <div className={tableScroll}>
-                  <table className="w-full min-w-[1100px] print:min-w-0 border-collapse border border-black">
+                  <table className="w-full min-w-[900px] print:min-w-0 border-collapse border border-black">
                     <thead>
                       <tr className="bg-white text-slate-900 font-black uppercase tracking-tighter">
-                        <th className="border border-black p-2 w-8 text-center no-print">
+                        <th rowSpan={2} className="border border-black p-2 w-8 text-center print:hidden">
                           <input type="checkbox" className="accent-black" onChange={(e) => setSelectedEmployeesEPF(e.target.checked ? epfData.map(x => x.employee_id) : [])} />
                         </th>
-                        <th className="border border-black p-2 w-8 text-center">#</th>
-                        <SortableTh sortKey="employee_id" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-2 w-12 text-center tracking-tighter">Emp No</SortableTh>
-                        <SortableTh sortKey="epf_no" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-2 w-12 text-center tracking-tighter">EPF No</SortableTh>
-                        <SortableTh sortKey="employee_name" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="left" className="border border-black p-2 text-left">Employee Name</SortableTh>
-                        <SortableTh sortKey="worked_days" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-2 text-center">Working Days/ Shifts</SortableTh>
-                        <SortableTh sortKey="employeeEPF" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-1 text-center">EPF 8%</SortableTh>
-                        <SortableTh sortKey="employerEPF" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-1 text-center">EPF 12%</SortableTh>
-                        <SortableTh sortKey="totalContribution" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-1 text-center bg-blue-50 text-blue-700">EPF 20%</SortableTh>
-                        <SortableTh sortKey="position" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="left" className="border border-black p-1 text-left bg-blue-50 text-blue-700">Designation</SortableTh>
-                        <SortableTh sortKey="nic" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right">NIC</SortableTh>
-                        <SortableTh sortKey="totalContribution" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right bg-indigo-900 text-white">Net Total</SortableTh>
+                        <th rowSpan={2} className="border border-black p-2 w-8 text-center">No</th>
+                        <SortableTh rowSpan={2} sortKey="employee_name" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="left" className="border border-black p-2 text-left">Employee's Name</SortableTh>
+                        <SortableTh rowSpan={2} sortKey="nic" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="left" className="border border-black p-2 text-left">National ID No</SortableTh>
+                        <SortableTh rowSpan={2} sortKey="epf_no" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="center" className="border border-black p-2 text-center">Member No</SortableTh>
+                        <th colSpan={3} className="border border-black p-2 text-center">Contribution</th>
+                        <SortableTh rowSpan={2} sortKey="contributionBase" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right">Total Earnings (Rs)</SortableTh>
+                      </tr>
+                      <tr className="bg-white text-slate-900 font-black uppercase">
+                        <SortableTh sortKey="totalContribution" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right">Total</SortableTh>
+                        <SortableTh sortKey="employerEPF" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right">Employer</SortableTh>
+                        <SortableTh sortKey="employeeEPF" currentSortKey={sortConfigEPF.key} currentDirection={sortConfigEPF.direction} onSort={handleSortEPF} align="right" className="border border-black p-2 text-right">Employee</SortableTh>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredEpfData.map((emp, idx) => (
                         <tr key={emp.employee_id} className="font-bold text-slate-800 hover:bg-slate-50">
-                          <td className="border border-black p-2 text-center no-print">
+                          <td className="border border-black p-2 text-center print:hidden">
                             <input type="checkbox" className="accent-black" checked={selectedEmployeesEPF.includes(emp.employee_id)}
                               onChange={() => setSelectedEmployeesEPF(prev => prev.includes(emp.employee_id) ? prev.filter(i => i !== emp.employee_id) : [...prev, emp.employee_id])} />
                           </td>
                           <td className="border border-black p-2 text-center text-slate-400">{idx + 1}</td>
-                          <td className="border border-black p-2 text-center">{emp.employee_id}</td>
-                          <td className="border border-black p-2 text-center">{emp.epf_no}</td>
-                          <td className="border border-black p-2 uppercase">{getFirstNameInitials(emp.first_name)}.{emp.last_name}</td>
-                          <td className="border border-black p-2 text-center">{emp.worked_days}</td>
-                          <td className="border border-black p-2 text-right font-mono text-slate-500">{formatCur(emp.employeeEPF)}</td>
-                          <td className="border border-black p-2 text-right font-mono text-slate-500">{formatCur(emp.employerEPF)}</td>
-                          <td className="border border-black p-2 text-right font-mono bg-blue-50 text-blue-700">{formatCur(emp.totalContribution)}</td>
-                          <td className="border border-black p-2 text-center">{emp.position}</td>
-                          <td className="border border-black p-2 text-right font-mono text-slate-500 uppercase">{emp.nic}</td>
-                          <td className="border border-black p-2 text-right font-black bg-indigo-50 text-indigo-700">{formatCur(emp.totalContribution)}</td>
+                          <td className="border border-black p-2 uppercase">{epfEmployeeName(emp)}</td>
+                          <td className="border border-black p-2 font-mono uppercase">{emp.nic || '—'}</td>
+                          <td className="border border-black p-2 text-center">{emp.epf_no || '—'}</td>
+                          <td className="border border-black p-2 text-right font-mono">{formatCur(emp.totalContribution)}</td>
+                          <td className="border border-black p-2 text-right font-mono">{formatCur(emp.employerEPF)}</td>
+                          <td className="border border-black p-2 text-right font-mono">{formatCur(emp.employeeEPF)}</td>
+                          <td className="border border-black p-2 text-right font-mono">{formatEarnings(emp.contributionBase)}</td>
                         </tr>
                       ))}
-                      <tr className="bg-black text-white font-black">
-                        <td colSpan={6} className="p-3 text-right uppercase tracking-widest text-xs">Grand Totals</td>
-                        <td className="p-2 text-right font-mono border-l border-slate-700">{formatCur(totalsEPF.empEPF)}</td>
-                        <td className="p-2 text-right font-mono border-l border-slate-700">{formatCur(totalsEPF.erEPF)}</td>
-                        <td className="p-2 text-right font-mono bg-blue-900 border-l border-slate-700">{formatCur(totalsEPF.total)}</td>
-                        <td className="p-2 text-right font-mono border-l border-slate-700"></td>
-                        <td className="p-2 text-right font-mono border-l border-slate-700"></td>
-                        <td className="p-2 text-right font-mono bg-indigo-700 border-l border-slate-700">{formatCur(totalsEPF.total)}</td>
+                      <tr className="bg-white text-black font-black border border-black">
+                        <td colSpan={5} className="print:hidden p-3 text-right uppercase tracking-widest text-xs">Total</td>
+                        <td colSpan={4} className="hidden print:table-cell p-3 text-right uppercase tracking-widest text-xs">Total</td>
+                        <td className="p-2 text-right font-mono border-l border-black">{formatCur(totalsEPF.total)}</td>
+                        <td className="p-2 text-right font-mono border-l border-black">{formatCur(totalsEPF.erEPF)}</td>
+                        <td className="p-2 text-right font-mono border-l border-black">{formatCur(totalsEPF.empEPF)}</td>
+                        <td className="p-2 text-right font-mono border-l border-black">{formatEarnings(totalsEPF.earnings)}</td>
                       </tr>
                     </tbody>
                   </table>

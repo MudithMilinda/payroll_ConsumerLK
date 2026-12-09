@@ -60,6 +60,7 @@ import EarlyInAllowance from "pages/EarlyInAllowance/EarlyinAllowance";
 import OvertimeReport from "pages/Report/overtimeReport";
 import Reports from "pages/Report/reportsview";
 import EPFReport from "pages/Report/EpfEtfReport";
+import SixMonthEpfReport from "pages/Report/SixMonthEpfReport";
 import EtfReport from "pages/Report/EpfEtfReport";
 import LoanReport from "pages/Report/loanReport";
 import EmployeeDetailReport from "pages/Report/employeedetail";
@@ -610,6 +611,8 @@ function App() {
                 </PermissionRoute>
               }
             />
+            <Route path="/Report/epf-six-month" element={<PermissionRoute requiredPermissions={["reports_epf.view"]}><SixMonthEpfReport /></PermissionRoute>} />
+            <Route path="/Report/c-report" element={<PermissionRoute requiredPermissions={["reports_epf.view"]}><SixMonthEpfReport /></PermissionRoute>} />
             <Route
               path="/Report/EtfReport"
               element={

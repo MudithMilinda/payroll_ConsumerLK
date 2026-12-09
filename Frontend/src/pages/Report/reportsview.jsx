@@ -116,6 +116,7 @@ const Reports = () => {
   const reports = [
     { id: 1, title: "Monthly Salary Summary", description: "Complete salary breakdown for all employees", category: "payroll", icon: <DollarSign />, link: "/Report/salarysheet", permKey: "reports_basicsalary" },
     { id: 2, title: "EPF & ETF Report", description: "Employee Provident and Trust Fund contributions summary", category: "payroll", icon: <FileSpreadsheet />, link: "/Report/epfreport", permKeys: ["reports_epf", "reports_etf"] },
+    { id: 26, title: "C Report", description: "Compare earnings and EPF contributions from a selected month to the current month", category: "payroll", icon: <FileSpreadsheet />, link: "/Report/c-report", permKey: "reports_epf" },
     { id: 4, title: "Overtime Report", description: "Employee overtime hours and payments", category: "payroll", icon: <Clock />, link: "/Report/overtimeReport", permKey: "reports_overtime" },
     { id: 12, title: "Allowance Report", description: "Monthly employee allowance allocation breakdown", category: "payroll", icon: <DollarSign />, link: "/Report/allowanceReport", permKey: "reports_allowance" },
     { id: 13, title: "Deduction Report", description: "Monthly employee deduction details summary", category: "payroll", icon: <FileSpreadsheet />, link: "/Report/deductionReport", permKey: "reports_deduction" },
