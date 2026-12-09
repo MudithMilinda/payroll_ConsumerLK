@@ -191,6 +191,12 @@ router.get("/paysheet", async (req, res) => {
       params.push(salary_type);
     }
 
+    if (String(status || '').toLowerCase() === 'paid') {
+      where += " AND LOWER(TRIM(COALESCE(ms.status, ''))) = 'paid'";
+    } else if (['pending', 'unpaid'].includes(String(status || '').toLowerCase())) {
+      where += " AND LOWER(TRIM(COALESCE(ms.status, ''))) <> 'paid'";
+    }
+
     // Monthly Salary Report has its own branch-permission feature, separate
     // from both Basic Salary Report and Paysheet generation.
     ({ where, params } = appendBranchScope(req, "reports_monthly_salary", where, params, "e.branchId"));
