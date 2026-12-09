@@ -33,16 +33,21 @@ const OvertimeReport = () => {
     { key: "rate", label: "Rate", defaultVisible: true, wch: 12 },
     { key: "otHours", label: "OT Hours", defaultVisible: true, wch: 10 },
     { key: "amount", label: "Amount (LKR)", defaultVisible: true, wch: 15 },
-    { key: "status", label: "Status", defaultVisible: true, wch: 12 }
+    { key: "status", label: "Status", defaultVisible: true, wch: 12 },
+    { key: "paymentStatus", label: "Payment Status", defaultVisible: true, wch: 20 }
   ];
 
   const [visibleColumnKeys, setVisibleColumnKeys] = useState(() => {
     const saved = localStorage.getItem("visible_cols_overtime");
-    return saved ? JSON.parse(saved) : allColumns.filter(c => c.defaultVisible !== false).map(c => c.key);
+    if (!saved) return allColumns.filter(c => c.defaultVisible !== false).map(c => c.key);
+    const keys = JSON.parse(saved);
+    if (!localStorage.getItem("overtime_payment_status_column_v1")) return [...new Set([...keys, "paymentStatus"])];
+    return keys;
   });
 
   useEffect(() => {
     localStorage.setItem("visible_cols_overtime", JSON.stringify(visibleColumnKeys));
+    localStorage.setItem("overtime_payment_status_column_v1", "1");
   }, [visibleColumnKeys]);
 
   const currentMonthNum = new Date().getMonth() + 1;
@@ -161,7 +166,8 @@ const OvertimeReport = () => {
     rate: (ot) => Number(ot.rate || 0),
     otHours: (ot) => Number(ot.ot_hours || 0),
     amount: (ot) => Number(ot.amount || 0),
-    status: (ot) => ot.status || ""
+    status: (ot) => ot.status || "",
+    paymentStatus: (ot) => ot.paymentStatus || ""
   }), []);
 
   // Use the table sort hook
@@ -483,6 +489,7 @@ const OvertimeReport = () => {
     if (visibleColumnKeys.includes("otHours")) activeCols.push({ key: "otHours", label: "OT Hours", wch: 10 });
     if (visibleColumnKeys.includes("amount")) activeCols.push({ key: "amount", label: "Amount (LKR)", wch: 15 });
     if (visibleColumnKeys.includes("status")) activeCols.push({ key: "status", label: "Status", wch: 12 });
+    if (visibleColumnKeys.includes("paymentStatus")) activeCols.push({ key: "paymentStatus", label: "Payment Status", wch: 20 });
 
     // 1. Setup Header Info (Rows 1-4)
     const headerInfo = [
@@ -509,6 +516,7 @@ const OvertimeReport = () => {
         else if (col.key === "otHours") row[col.label] = Number(ot.ot_hours || 0);
         else if (col.key === "amount") row[col.label] = Number(ot.amount || 0);
         else if (col.key === "status") row[col.label] = ot.status || "Pending";
+        else if (col.key === "paymentStatus") row[col.label] = ot.paymentStatus || "Not applicable";
       });
       return row;
     });
@@ -885,6 +893,7 @@ const OvertimeReport = () => {
                       {show("rate") && <Field label="Rate"><p className="font-medium text-sm font-mono">{fmtMoney(ot.rate)}</p></Field>}
                       {show("otHours") && <Field label="OT Hours"><p className="font-bold text-sm font-mono text-blue-700">{Number(ot.ot_hours || 0).toFixed(2)}</p></Field>}
                       {show("amount") && <Field label="Amount (LKR)"><p className="font-bold text-sm font-mono">{fmtMoney(ot.amount)}</p></Field>}
+                      {show("paymentStatus") && <Field label="Payment Status"><p className="font-medium text-sm">{ot.paymentStatus || "Not applicable"}</p></Field>}
                       {show("deptBranch") && (
                         <>
                           <Field label="Department"><p className="font-medium text-sm break-words">{ot.department || "-"}</p></Field>
@@ -960,6 +969,9 @@ const OvertimeReport = () => {
                     {visibleColumnKeys.includes("status") && (
                       <SortableTh sortKey="status" currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="center" className="p-2 border border-slate-300 text-center">Status</SortableTh>
                     )}
+                    {visibleColumnKeys.includes("paymentStatus") && (
+                      <SortableTh sortKey="paymentStatus" currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="center" className="p-2 border border-slate-300 text-center">Payment Status</SortableTh>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -1020,6 +1032,7 @@ const OvertimeReport = () => {
                           </span>
                         </td>
                       )}
+                      {visibleColumnKeys.includes("paymentStatus") && <td className="p-2 border border-slate-300 text-center font-semibold">{ot.paymentStatus || "Not applicable"}</td>}
                     </tr>
                   )) : (
                     <tr>
@@ -1056,6 +1069,7 @@ const OvertimeReport = () => {
                     {visibleColumnKeys.includes("status") && (
                       <td className="p-2 border border-slate-900"></td>
                     )}
+                    {visibleColumnKeys.includes("paymentStatus") && <td className="p-2 border border-slate-900"></td>}
                   </tr>
                 </tfoot>
               </table>

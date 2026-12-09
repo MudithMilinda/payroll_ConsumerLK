@@ -8,6 +8,7 @@ import Employee from "pages/employee/EmployeePages";
 import Systemsetting from "pages/Systemsetting";
 import SuperadminSettings from "pages/SuperadminSettings";
 import PaysheetDesign from "pages/PaysheetDesign";
+import OvertimePayments from "pages/Salary/OvertimePayments";
 import CustomFields from "pages/CustomFields";
 import Branch from "pages/branch/Branch";
 import Department from "pages/department/Department";
@@ -726,6 +727,7 @@ function App() {
                 </PermissionRoute>
               }
             />
+            <Route path="/paysheet/overtime-payments" element={<PermissionRoute requiredPermissions={["overtime_payments.view"]}><OvertimePayments /></PermissionRoute>} />
             <Route
               path="/payrollsetup/overtimesettings"
               element={

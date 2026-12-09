@@ -48,6 +48,7 @@ const shiftRoutes = require("./routes/shiftRoutes");
 const overtimeSettingsRouter = require("./routes/overTimeSettingsRoutes");
 const dashboardRouter = require("./routes/dashboardRoutes");
 const overtimeRoutes = require("./routes/overtimeRoutes");
+const overtimePaymentRoutes = require("./routes/overtimePaymentRoutes");
 const commissionRouter = require("./routes/commissionRoutes");
 const advanceRouter = require("./routes/advancePaymentRoutes");
 const salaryRouter = require("./routes/salaryRoutes");
@@ -172,6 +173,7 @@ app.use("/api/overtime-settings", overtimeSettingsRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/payroll/loan", loanRoutes);
 app.use("/api/overtime", overtimeRoutes);
+app.use("/api/overtime-payments", overtimePaymentRoutes);
 app.use("/api/payroll/allowance", allowanceRoutes);
 app.use("/api/payroll/deduction", deductionRouter);
 app.use("/api/payroll/commission", commissionRouter);
@@ -266,11 +268,15 @@ app.use((req, res, next) => {
 });
 
 async function runStartupMigrations() {
+  try { await require('./utils/overtimePaymentSchema').ensureOvertimePaymentSchema(require('./config/db')); }
+  catch (error) { console.error('Overtime payment schema setup failed:', error.message); }
   try {
     await splitLateAbsentPermissions();
   } catch (error) {
     console.error("Late and absent permission migration failed:", error.message);
   }
+  try { await require('./migrations/splitOvertimePaymentPermissions')(); }
+  catch (error) { console.error('OT payment permission migration failed:', error.message); }
   try {
     await ensureShiftCodeColumn();
     await ensureShiftColorColumn();

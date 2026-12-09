@@ -9,6 +9,7 @@ const { calculateSalaryPeriodDates } = require("../utils/salaryCycleHelper");
 const { getEmploymentSegments, countSegmentDays } = require("../utils/employmentPeriods");
 const { allowedBranchIds, appendBranchScope, appendEmployeeBranchScope, canAccessEmployeeBranch } = require("../utils/branchFeatureScope");
 const { ensureAbsentCycleSchema, absentCycle } = require('../utils/absentCycle');
+const { salaryIncludesOvertime } = require('../utils/overtimePaymentSchema');
 
 // ---------------------------------------------------------------------------
 // Helper: month-difference between an "applicable from" month (e.g. an
@@ -626,6 +627,12 @@ router.post("/generate", authMiddleware, requirePermission("salary_sheet", "crea
     let unchanged = 0;
 
     for (let emp of employees) {
+      // Preserve previously generated payslips that already included OT.
+      const [legacySalary] = await pool.query('SELECT allowances_details FROM monthly_salaries WHERE employee_id = ? AND month = ? AND year = ? ORDER BY id DESC LIMIT 1', [emp.id, Number(month), Number(year)]);
+      if (legacySalary.length && salaryIncludesOvertime(legacySalary[0].allowances_details)) {
+        skipped++;
+        continue;
+      }
       const employmentSegments = await getEmploymentSegments(emp.id, firstDate, lastDate, pool);
       if (!employmentSegments.length) {
         skipped++;
@@ -913,31 +920,6 @@ router.post("/generate", authMiddleware, requirePermission("salary_sheet", "crea
         });
       }
 
-
-      const overtimeDates = segmentDatePredicate("ot.date", employmentSegments);
-      const [ots] = await pool.query(
-        `SELECT ot.*
-         FROM overtime_records ot
-         WHERE ot.employee_id = ? AND ${overtimeDates.sql} AND ot.status = 'approved'`,
-        [emp.id, ...overtimeDates.params]
-      );
-      let otSummary = {};
-      let totalOvertime = 0;
-      ots.forEach((ot) => {
-        const amt = Number(ot.amount) || 0;
-        totalOvertime += amt;
-        const type = ot.overtime_type || "Overtime";
-        if (!otSummary[type]) otSummary[type] = { hours: 0, amount: 0 };
-        otSummary[type].hours += Number(ot.ot_hours) || 0;
-        otSummary[type].amount += amt;
-      });
-      let otDescription = Object.entries(otSummary)
-        .map(([type, data]) => `${type}: ${data.hours.toFixed(2)} hrs, Rs ${data.amount.toFixed(2)}`)
-        .join("; ");
-      if (totalOvertime > 0) {
-        allowancesList.push({ type: "Overtime", amount: totalOvertime, description: otDescription });
-        totalAllowances += totalOvertime;
-      }
 
       const commissionDates = segmentDatePredicate("start_date", employmentSegments);
       const [comms] = await pool.query(

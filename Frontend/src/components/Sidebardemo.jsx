@@ -219,6 +219,11 @@ export function SidebarDemo({ onLinkClick }) {
     { label: "Leave Management", href: "/attendance/leave", icon: <IconClipboardList className="w-4 h-4" />, permission: "leave.view" },
   ], []);
 
+  const paysheetSubItems = useMemo(() => [
+    { label: "Paysheet", href: "/Paysheet", icon: <IconCurrencyDollar className="w-4 h-4" />, permission: "salary_sheet.view" },
+    { label: "OT Payments", href: "/paysheet/overtime-payments", icon: <ClockIcon className="w-4 h-4" />, permission: "overtime_payments.view" },
+  ], []);
+
   const userSubItems = useMemo(() => [
     { label: "User Management", href: "/user", icon: <IconUserBolt className="w-4 h-4" />, permission: "user.view" },
     ...(permissionMode === "role" ? [{ label: "Permission Rules", href: "/user/permission", icon: <IconTools className="w-4 h-4" />, permission: "permission_rules.access" }] : []),
@@ -297,10 +302,11 @@ export function SidebarDemo({ onLinkClick }) {
     if (label === "User") return userSubItems;
     if (label === "Employee") return employeeSubItems;
     if (label === "Payroll") return PayRoll;
+    if (label === "Paysheet") return paysheetSubItems;
     if (label === "Attendance") return attendanceSubItems;
     if (label === "Payroll System setup") return hrmSubItems;
     return null;
-  }, [userSubItems, employeeSubItems, PayRoll, attendanceSubItems, hrmSubItems]);
+  }, [userSubItems, employeeSubItems, PayRoll, attendanceSubItems, hrmSubItems, paysheetSubItems]);
 
   const permittedLinks = useMemo(() => {
     if (isSuperAdmin) return links;
@@ -334,9 +340,10 @@ export function SidebarDemo({ onLinkClick }) {
     ...userSubItems.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'User' })),
     ...employeeSubItems.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'Employee' })),
     ...PayRoll.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'Payroll' })),
+    ...paysheetSubItems.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'Paysheet' })),
     ...attendanceSubItems.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'Attendance' })),
     ...hrmSubItems.filter((i) => canAccess(i.permission)).map((item) => ({ ...item, parent: 'Payroll System setup' })),
-  ], [canAccess, permittedLinks, userSubItems, employeeSubItems, PayRoll, attendanceSubItems, hrmSubItems]);
+  ], [canAccess, permittedLinks, userSubItems, employeeSubItems, PayRoll, attendanceSubItems, hrmSubItems, paysheetSubItems]);
 
   useEffect(() => {
     const currentPath = location.pathname;

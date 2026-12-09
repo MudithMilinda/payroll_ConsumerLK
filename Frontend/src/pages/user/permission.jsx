@@ -74,7 +74,7 @@ const isActionApplicable = (module, actionId) => {
     if (Array.isArray(module.actions) && !module.actions.includes(actionId)) return false;
     const isReportsOrDashboard = module.category === "Reports" || module.category === "Dashboard";
     const isActivation = module.key === "employee_activation";
-    const isApprovalModule = ["leave", "overtime", "late", "absent", "early_out", "loan", "salary_sheet"].includes(module.key);
+    const isApprovalModule = ["leave", "overtime", "overtime_payments", "late", "absent", "early_out", "loan", "salary_sheet"].includes(module.key);
     const isViewEditOnly = ["profile", "employee_360", "activity_logs", "epf_etf"].includes(module.key);
     const isPaysheetModule = module.key === "salary_sheet";
 
