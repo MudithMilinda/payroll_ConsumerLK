@@ -178,18 +178,21 @@ const LateAbsent = ({ mode = "late" }) => {
   // Fetch salary period for selected month/year (ALWAYS, not just current)
   useEffect(() => {
     if (!selectedMonth || !selectedYear) return;
+    let active = true;
 
     const fetchPeriodForMonth = async () => {
       try {
-        const res = await axios.get(`/company/salary-period/${selectedMonth}/${selectedYear}`);
+        const res = await axios.get(`/company/${isLate ? "salary-period" : "absent-period"}/${selectedMonth}/${selectedYear}`);
         const periodData = res.data.data;
-        setSelectedPeriod(periodData);
+        if (active) setSelectedPeriod(periodData);
       } catch (err) {
         console.error("Failed to fetch salary period for selected month:", err);
       }
     };
+    setSelectedPeriod(null);
     fetchPeriodForMonth();
-  }, [selectedMonth, selectedYear]);
+    return () => { active = false; };
+  }, [selectedMonth, selectedYear, isLate]);
   // ---- Generate years for dropdown (e.g., last 10 years from current year) ----
   const years = Array.from({ length: 10 }, (_, i) => currentYear - i);
   // ---- Months for dropdown ----
@@ -316,7 +319,7 @@ const LateAbsent = ({ mode = "late" }) => {
     };
 
     // Only fetch if we have selectedMonth and selectedYear
-    if (selectedMonth && selectedYear) {
+    if (selectedMonth && selectedYear && (isLate || selectedPeriod)) {
       fetchData();
     }
   }, [selectedMonth, selectedYear, selectedPeriod, salaryPeriod, mode]);
@@ -472,6 +475,10 @@ const LateAbsent = ({ mode = "late" }) => {
     }
   };
   const handleInitializeMonthly = async () => {
+    if (!isLate && !selectedPeriod) {
+      toast.error("Absent deduction period is still loading.");
+      return;
+    }
     setInitializing(true);
     try {
       const token = localStorage.getItem("authToken");
@@ -521,6 +528,7 @@ const LateAbsent = ({ mode = "late" }) => {
     }
   };
   const handleViewDetails = async (employee) => {
+    if (!isLate && !selectedPeriod) return;
     setSelectedEmployee(employee);
     setActiveView("details");
     setLoading(true);
@@ -532,7 +540,10 @@ const LateAbsent = ({ mode = "late" }) => {
         return;
       }
       const params = { month: selectedMonth, year: selectedYear, type: mode };
-      if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
+      if (!isLate && selectedPeriod) {
+        params.dateFrom = selectedPeriod.period_start;
+        params.dateTo = selectedPeriod.period_end;
+      } else if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
         params.dateFrom = salaryPeriod.period_start;
         params.dateTo = salaryPeriod.period_end;
       }
@@ -554,6 +565,7 @@ const LateAbsent = ({ mode = "late" }) => {
     }
   };
   const handleApprove = async (employeeId) => {
+    if (!isLate && !selectedPeriod) return;
     if (!canApprove(mode)) {
       toast.error("You do not have permission to approve deductions");
       return;
@@ -566,7 +578,10 @@ const LateAbsent = ({ mode = "late" }) => {
         return;
       }
       const payload = { month: selectedMonth, year: selectedYear, type: mode };
-      if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
+      if (!isLate && selectedPeriod) {
+        payload.dateFrom = selectedPeriod.period_start;
+        payload.dateTo = selectedPeriod.period_end;
+      } else if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
         payload.dateFrom = salaryPeriod.period_start;
         payload.dateTo = salaryPeriod.period_end;
       }
@@ -598,6 +613,7 @@ const LateAbsent = ({ mode = "late" }) => {
     }
   };
   const handleReject = async (employeeId) => {
+    if (!isLate && !selectedPeriod) return;
     if (!canReject(mode)) {
       toast.error("You do not have permission to reject deductions");
       return;
@@ -610,7 +626,10 @@ const LateAbsent = ({ mode = "late" }) => {
         return;
       }
       const payload = { month: selectedMonth, year: selectedYear, type: mode };
-      if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
+      if (!isLate && selectedPeriod) {
+        payload.dateFrom = selectedPeriod.period_start;
+        payload.dateTo = selectedPeriod.period_end;
+      } else if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
         payload.dateFrom = salaryPeriod.period_start;
         payload.dateTo = salaryPeriod.period_end;
       }
@@ -789,7 +808,10 @@ const LateAbsent = ({ mode = "late" }) => {
       }
 
       const params = { month: selectedMonth, year: selectedYear, type };
-      if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
+      if (!isLate && selectedPeriod) {
+        params.dateFrom = selectedPeriod.period_start;
+        params.dateTo = selectedPeriod.period_end;
+      } else if (salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString()) {
         params.dateFrom = salaryPeriod.period_start;
         params.dateTo = salaryPeriod.period_end;
       }
@@ -858,18 +880,19 @@ const LateAbsent = ({ mode = "late" }) => {
         </div>
       ),
     },
-    [canInitMode, initializing, loading, deductionLabel, selectedMonth, selectedYear]
+    [canInitMode, initializing, loading, deductionLabel, selectedMonth, selectedYear, selectedPeriod, salaryPeriod, isLate]
   );
 
   return (
     <div className="min-h-screen">
       <div className="w-full space-y-4 overflow-x-hidden">
-        {salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString() && (
+        {isLate && salaryPeriod && selectedMonth === salaryPeriod.month.toString() && selectedYear === salaryPeriod.year.toString() && (
           <Badge variant="secondary" className="flex items-center gap-1 font-medium bg-blue-50 text-blue-700 border-blue-100 w-fit">
             <CalendarIcon className="h-3 w-3" />
             {salaryPeriod.display_text}
           </Badge>
         )}
+        {!isLate && selectedPeriod && <Badge variant="secondary" className="bg-blue-50 text-blue-700 border-blue-100">Absent cycle: {selectedPeriod.period_start} to {selectedPeriod.period_end}</Badge>}
 
         {/* Info Banner */}
         {!loading && employees.length === 0 && (

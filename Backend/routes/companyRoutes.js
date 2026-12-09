@@ -38,6 +38,7 @@ const { getSignedUrlForKey } = require("../utils/s3Utils");
 const { ensureAutoBackupSchema } = require("../jobs/autoBackup.job");
 const ensureOvertimeGracePeriodColumn = require("../migrations/ensureOvertimeGracePeriodColumn");
 const ensureMultipleFingerprintPunchesColumn = require("../migrations/ensureMultipleFingerprintPunchesColumn");
+const { ensureAbsentCycleSchema, absentCycle } = require('../utils/absentCycle');
 
 const DATE_FORMATS = new Set(["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "DD-MM-YYYY"]);
 const { loadTaxSlabs, normalize: normalizeTaxSlabs } = require('../utils/taxSettings');
@@ -515,8 +516,26 @@ async function ensurePermissionManagementModeSchema() {
   }
 }
 
+router.get('/absent-period/:month/:year', authMiddleware, async (req, res) => {
+  try {
+    const month = Number(req.params.month), year = Number(req.params.year);
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 1900 || year > 9999) return res.status(400).json({ error: 'Invalid month or year' });
+    await ensureAbsentCycleSchema();
+    const [[settings]] = await pool.query('SELECT absent_cycle_end_day, salary_start_day, salary_end_day FROM company_settings WHERE id = 1');
+    if (!settings) return res.status(404).json({ error: 'Company settings not found' });
+    const range = absentCycle(month, year, settings.absent_cycle_end_day);
+    if (!range) {
+      const { calculateSalaryPeriodDates } = require('../utils/salaryCycleHelper');
+      const period = calculateSalaryPeriodDates(month, year, settings.salary_start_day || 1, settings.salary_end_day || 31);
+      return res.json({ data: { period_start: period.startDateStr, period_end: period.endDateStr } });
+    }
+    res.json({ data: { period_start: range.startDate, period_end: range.endDate } });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.get("/", authMiddleware, async (req, res) => {
   try {
+    await ensureAbsentCycleSchema();
     await ensureAutoBackupSchema();
     await ensureDateFormatSchema();
     await ensurePermissionManagementModeSchema();
@@ -607,6 +626,7 @@ router.post(
       sunday_end,
       salary_start_day,
       salary_end_day,
+      absent_cycle_end_day,
       payment_date,
       grace_period,
       shift_grace_counts_from_scheduled_time,
@@ -641,10 +661,13 @@ router.post(
     const resolvedLoanDeductionMode = loan_deduction_mode === "auto" ? "auto" : "manual";
 
     try {
+      await ensureAbsentCycleSchema();
       await ensureDateFormatSchema();
       await ensureOvertimeGracePeriodColumn();
       await ensureMultipleFingerprintPunchesColumn();
       const [existing] = await pool.query("SELECT * FROM company_settings WHERE id = 1");
+      const absentCutoff = absent_cycle_end_day === undefined ? (existing[0]?.absent_cycle_end_day ?? null) : (absent_cycle_end_day === '' ? null : Number(absent_cycle_end_day));
+      if (absentCutoff !== null && (!Number.isInteger(absentCutoff) || absentCutoff < 1 || absentCutoff > 31)) return res.status(400).json({ error: 'Absent cycle end day must be between 1 and 31.' });
       const resolvedDateFormat = requestedDateFormat || existing[0]?.date_format || "YYYY-MM-DD";
 
       // Resolve the two superadmin-only fields: keep existing DB value unless the
@@ -690,8 +713,8 @@ router.post(
             logo, favicon, created_by, updated_by, is_saturday_workday, saturday_work_type,
             is_sunday_workday, sunday_start, sunday_end, salary_start_day, salary_end_day,
             payment_date, grace_period, shift_grace_counts_from_scheduled_time, overtime_grace_period, overtime_grace_counts_from_scheduled_time, allow_multiple_fingerprint_punches, probation_months, nopay_calculation_type, is_tax,
-            max_employees, loan_deduction_type, loan_deduction_mode, renewal_date, date_format)
-           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            max_employees, loan_deduction_type, loan_deduction_mode, renewal_date, date_format, absent_cycle_end_day)
+           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             name,
             page_title,
@@ -736,6 +759,7 @@ router.post(
             resolvedLoanDeductionMode,
             resolvedRenewalDate,
             resolvedDateFormat,
+            absentCutoff,
           ]
         );
       } else {
@@ -771,7 +795,7 @@ router.post(
             max_employees=?,
             loan_deduction_type=?,
             renewal_date=?,
-            date_format=?
+            date_format=?, absent_cycle_end_day=?
 
            WHERE id = 1`,
           [
@@ -817,6 +841,7 @@ router.post(
             normalizedLoanDeductionType,
             resolvedRenewalDate,
             resolvedDateFormat,
+            absentCutoff,
           ]
         );
       }

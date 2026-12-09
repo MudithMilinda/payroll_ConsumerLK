@@ -8,6 +8,7 @@ const { calculateBasicSalary, getAttendanceSummary, getCompleteSalaryBreakdown }
 const { calculateSalaryPeriodDates } = require("../utils/salaryCycleHelper");
 const { getEmploymentSegments, countSegmentDays } = require("../utils/employmentPeriods");
 const { allowedBranchIds, appendBranchScope, appendEmployeeBranchScope, canAccessEmployeeBranch } = require("../utils/branchFeatureScope");
+const { ensureAbsentCycleSchema, absentCycle } = require('../utils/absentCycle');
 
 // ---------------------------------------------------------------------------
 // Helper: month-difference between an "applicable from" month (e.g. an
@@ -573,7 +574,9 @@ router.post("/generate", authMiddleware, requirePermission("salary_sheet", "crea
   }
 
   try {
-    const [companySettings] = await pool.query("SELECT salary_start_day, salary_end_day, probation_months, nopay_calculation_type, weekday_absent_amount, saturday_absent_amount, is_tax, loan_deduction_mode FROM company_settings WHERE id = 1 LIMIT 1");
+    await ensureAbsentCycleSchema();
+    const [companySettings] = await pool.query("SELECT salary_start_day, salary_end_day, absent_cycle_end_day, probation_months, nopay_calculation_type, weekday_absent_amount, saturday_absent_amount, is_tax, loan_deduction_mode FROM company_settings WHERE id = 1 LIMIT 1");
+    const absentPeriod = absentCycle(month, year, companySettings[0]?.absent_cycle_end_day);
     const taxSlabs = Number(companySettings[0]?.is_tax) === 1 ? await require('../utils/taxSettings').loadTaxSlabs() : [];
 
 
@@ -791,14 +794,16 @@ router.post("/generate", authMiddleware, requirePermission("salary_sheet", "crea
       // -------------------------------------------------------------------
 
       const lateAbsentDates = segmentDatePredicate("date", employmentSegments);
+      const absentSegments = absentPeriod ? await getEmploymentSegments(emp.id, absentPeriod.startDate, absentPeriod.endDate, pool) : employmentSegments;
+      const absentDates = absentSegments.length ? segmentDatePredicate("date", absentSegments) : { sql: '1 = 0', params: [] };
       const [lateAbsents] = await pool.query(
         `SELECT 
           type,
           SUM(amount) AS total_amount
          FROM late_absent_records
-         WHERE employee_id = ? AND ${lateAbsentDates.sql} AND status = 'approved'
+         WHERE employee_id = ? AND ((type = 'absent' AND ${absentDates.sql}) OR (type = 'late' AND ${lateAbsentDates.sql})) AND status = 'approved'
          GROUP BY type`,
-        [emp.id, ...lateAbsentDates.params]
+        [emp.id, ...absentDates.params, ...lateAbsentDates.params]
       );
 
       let totalAbsentAmount = 0;

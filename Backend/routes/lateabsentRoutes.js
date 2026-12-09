@@ -262,7 +262,7 @@ router.post("/initialize-monthly", requireDeductionPermission("create"), async (
 
       // Resolve monthYear for allowances
       const periodInfo = getSalaryPeriodForDate(startDate, settings.salary_start_day, settings.salary_end_day);
-      const periodMonthYear = `${periodInfo.year}-${String(periodInfo.month).padStart(2, '0')}-01`;
+      const periodMonthYear = month && year ? `${year}-${String(month).padStart(2, '0')}-01` : `${periodInfo.year}-${String(periodInfo.month).padStart(2, '0')}-01`;
 
       const employeeBasicsCache = {};
       const getEmployeeBasicsCached = async (empId) => {

@@ -32,6 +32,7 @@ const emptyMachineForm = { ip_address: "", username: "", password: "", status: "
 
 const Systemsetting = () => {
   const [taxSlabs, setTaxSlabs] = useState([]);
+  const [useSalaryCycleForAbsent, setUseSalaryCycleForAbsent] = useState(true);
   const [formData, setFormData] = useState({
     name: "",
     page_title: "",
@@ -55,6 +56,7 @@ const Systemsetting = () => {
     // Salary Cycle
     salary_start_day: "26",
     salary_end_day: "25",
+    absent_cycle_end_day: "",
     payment_date: "30",
     // Payroll Rules
     grace_period: "15",
@@ -186,6 +188,7 @@ const Systemsetting = () => {
       const taxResponse = await axios.get("/company/tax-settings", { headers: { Authorization: `Bearer ${token}` } });
       if (Array.isArray(taxResponse.data.data)) setTaxSlabs(taxResponse.data.data.map((row, index) => ({ ...row, id: String(index + 1).padStart(2, "0"), range: row.to == null ? `Above Rs. ${Number(row.from).toLocaleString()}` : `Rs. ${Number(row.from).toLocaleString()} to Rs. ${Number(row.to).toLocaleString()}`, calc: Number(row.rate) === 0 && Number(row.deduction) === 0 ? "Relief from Tax" : `${row.rate}% of monthly income less Rs. ${Number(row.deduction).toLocaleString()}` })));
       const data = res.data.data;
+      setUseSalaryCycleForAbsent(data.absent_cycle_end_day == null || data.absent_cycle_end_day === "");
       if (data.is_tax !== undefined) data.is_tax = parseInt(data.is_tax, 10) || 0;
       if (data.is_saturday_workday !== undefined) data.is_saturday_workday = parseInt(data.is_saturday_workday, 10) || 0;
       if (data.is_sunday_workday !== undefined) data.is_sunday_workday = parseInt(data.is_sunday_workday, 10) || 0;
@@ -250,6 +253,11 @@ const Systemsetting = () => {
 
   const handleSubmit = async () => {
     try {
+      const absentDay = formData.absent_cycle_end_day;
+      if (!useSalaryCycleForAbsent && absentDay !== "" && absentDay != null && (!/^\d+$/.test(String(absentDay)) || Number(absentDay) < 1 || Number(absentDay) > 31)) {
+        toast.error("Absent cycle end day must be a whole number from 1 to 31.");
+        return;
+      }
       if (autoCheckoutSettings?.enabled && (!/^\d+$/.test(autoCheckoutDays) || Number(autoCheckoutDays) < 1 || Number(autoCheckoutDays) > 365)) {
         toast.error("Automatic checkout delay must be a whole number from 1 to 365 days.");
         return;
@@ -257,6 +265,10 @@ const Systemsetting = () => {
       const token = localStorage.getItem("authToken");
       const payload = new FormData();
       Object.keys(formData).forEach((key) => {
+        if (key === "absent_cycle_end_day" && formData[key] == null) {
+          payload.append(key, "");
+          return;
+        }
         if (formData[key] !== null) {
           if (key === "is_tax" || key === "is_saturday_workday" || key === "is_sunday_workday") {
             payload.append(key, formData[key] ? 1 : 0);
@@ -601,6 +613,18 @@ const Systemsetting = () => {
               </FieldGroup>
 
               <FieldGroup title="Leave & Probation Rules" icon={CalendarDays} accent="border-l-blue-500" iconClass="bg-blue-50 text-blue-600" gridClass="grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-bold text-gray-500 uppercase" htmlFor="absent-cycle-end">Absent deduction cycle end day</label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input type="checkbox" checked={useSalaryCycleForAbsent} onChange={(event) => { setUseSalaryCycleForAbsent(event.target.checked); if (event.target.checked) setFormData((prev) => ({ ...prev, absent_cycle_end_day: "" })); }} className="accent-blue-600" />
+                    Use normal salary cycle
+                  </label>
+                  <Input id="absent-cycle-end" type="number" min="1" max="31" step="1" name="absent_cycle_end_day" value={formData.absent_cycle_end_day ?? ""} onChange={handleChange} disabled={useSalaryCycleForAbsent} placeholder="Day (1–31)" className="max-w-56" />
+                </div>
+                <p className="text-xs text-gray-500">Leave the day empty to use the normal salary cycle.</p>
+                <p className="text-xs text-gray-500">For example, 20 includes the previous month's 21st through this month's 20th. Short months use their last day.</p>
+              </div>
               {renderInput("Probation Period (Months)", "probation_months", "number")}
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-tight">No Pay Leave Deduct Mode</label>

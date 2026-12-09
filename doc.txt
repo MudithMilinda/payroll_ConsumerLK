@@ -764,3 +764,6 @@ CREATE TABLE IF NOT EXISTS whatsapp_message_recipients (
         REFERENCES whatsapp_message_batches(id)
         ON DELETE CASCADE
 );
+
+ALTER TABLE company_settings
+ADD COLUMN absent_cycle_end_day TINYINT UNSIGNED NULL DEFAULT NULL;
