@@ -31,6 +31,7 @@ const isActionApplicable = (module, actionId) => {
   const isApprovalModule = [
     "leave",
     "overtime",
+    "overtime_payments",
     "late",
     "absent",
     "early_out",

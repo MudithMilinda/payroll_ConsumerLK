@@ -53,6 +53,7 @@ const PAGE_MODULES = [
   { key: "early_in", label: "Early In", category: "Payroll" },
   { key: "epf_etf", label: "EPF & ETF", category: "Payroll" },
   { key: "salary_sheet", label: "Paysheet", category: "Payroll" },
+  { key: "overtime_payments", label: "OT Payments", category: "Payroll", actions: ["view", "approve"] },
   { key: "loan", label: "Loan", category: "Payroll" },
   { key: "branch", label: "Branch", category: "Payroll System setup" },
   { key: "department", label: "Department", category: "Payroll System setup" },
@@ -192,6 +193,7 @@ const ACTIONS = [
 const APPROVAL_MODULES = [
   "leave",
   "overtime",
+  "overtime_payments",
   "late",
   "absent",
   "early_out",

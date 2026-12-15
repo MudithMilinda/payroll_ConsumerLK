@@ -10,6 +10,7 @@ const { getSalaryPeriodForDate } = require("../utils/salaryCycleHelper");
 const { getAdditionalBasicsForEmployee } = require("../utils/additionalBasicsHelper");
 const { isDateInEmploymentPeriod } = require("../utils/employmentPeriods");
 const { appendEmployeeBranchScope, canAccessEmployeeBranch } = require("../utils/branchFeatureScope");
+const { ensureOvertimePaymentSchema } = require('../utils/overtimePaymentSchema');
 
 // Permission middleware relies on req.user and its current DB permissions.
 router.use(authMiddleware);
@@ -221,6 +222,7 @@ router.post("/initialize-monthly", requirePermission("overtime", "create"), asyn
 
   let connection;
   try {
+    await ensureOvertimePaymentSchema(pool);
     connection = await pool.getConnection();
     await connection.beginTransaction();
 
@@ -256,9 +258,9 @@ router.post("/initialize-monthly", requirePermission("overtime", "create"), asyn
             INSERT INTO overtime_records (employee_id, shift_id, date, month_year, ot_hours, overtime_type, amount, rate_per_hour, status, created_by, updated_by, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON DUPLICATE KEY UPDATE
-            ot_hours = VALUES(ot_hours),
-            amount = VALUES(amount),
-            rate_per_hour = VALUES(rate_per_hour),
+            ot_hours = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), ot_hours, VALUES(ot_hours)),
+            amount = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), amount, VALUES(amount)),
+            rate_per_hour = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), rate_per_hour, VALUES(rate_per_hour)),
             updated_by = VALUES(updated_by),
             updated_at = CURRENT_TIMESTAMP
           `,
@@ -503,6 +505,7 @@ router.put("/update/:employeeId", requirePermission("overtime", "edit"), async (
   const userRole = req.user.role;
 
   try {
+    await ensureOvertimePaymentSchema(pool);
     if (!await canAccessEmployeeBranch(pool, req, "overtime", employeeId)) {
       return res.status(403).json({ error: "This employee is outside your Overtime branch access" });
     }
@@ -510,6 +513,8 @@ router.put("/update/:employeeId", requirePermission("overtime", "edit"), async (
 
     const formattedDate = normalizeDate(date);
     if (!formattedDate) return res.status(400).json({ error: "Invalid date format" });
+    const [paid] = await pool.query('SELECT 1 FROM overtime_records o JOIN overtime_payment_records p ON p.overtime_record_id = o.id WHERE o.employee_id = ? AND o.date = ? AND o.shift_id <=> ? LIMIT 1', [employeeId, formattedDate, shift_id || null]);
+    if (paid.length) return res.status(409).json({ error: 'This overtime has already been paid and cannot be edited.' });
 
     const locked = await isMonthLocked(formattedDate);
     if (locked && userRole !== "admin") {
@@ -528,11 +533,11 @@ router.put("/update/:employeeId", requirePermission("overtime", "edit"), async (
         INSERT INTO overtime_records (employee_id, shift_id, date, month_year, ot_hours, overtime_type, amount, rate_per_hour, status, created_by, updated_by, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         ON DUPLICATE KEY UPDATE
-        ot_hours = VALUES(ot_hours),
-        overtime_type = VALUES(overtime_type),
-        amount = VALUES(amount),
-        rate_per_hour = VALUES(rate_per_hour),
-        status = 'pending',
+        ot_hours = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), ot_hours, VALUES(ot_hours)),
+        overtime_type = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), overtime_type, VALUES(overtime_type)),
+        amount = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), amount, VALUES(amount)),
+        rate_per_hour = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), rate_per_hour, VALUES(rate_per_hour)),
+        status = IF(EXISTS(SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id), status, 'pending'),
         updated_by = ?,
         updated_at = CURRENT_TIMESTAMP
       `,
@@ -720,6 +725,7 @@ router.post("/reverse-approval/:employeeId", requirePermission("overtime", "appr
   }
 
   try {
+    await ensureOvertimePaymentSchema(pool);
     const locked = await isMonthLocked(startDate);
     if (locked && userRole !== "admin") {
       return res.status(403).json({ error: "This period is locked. Only admin can reverse approval." });
@@ -730,7 +736,8 @@ router.post("/reverse-approval/:employeeId", requirePermission("overtime", "appr
     const [result] = await pool.query(
       `UPDATE overtime_records
        SET status = 'pending', updated_by = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE employee_id = ? AND date BETWEEN ? AND ? AND status = 'approved'${shiftFilter}`,
+       WHERE employee_id = ? AND date BETWEEN ? AND ? AND status = 'approved'${shiftFilter}
+         AND NOT EXISTS (SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id)`,
       params
     );
 
@@ -751,6 +758,7 @@ router.delete("/:id", requirePermission("overtime", "delete"), async (req, res) 
   const userRole = req.user.role;
 
   try {
+    await ensureOvertimePaymentSchema(pool);
     const [rows] = await pool.query("SELECT date FROM overtime_records WHERE id = ?", [id]);
     if (rows.length === 0) {
       return res.status(404).json({ message: "Overtime record not found" });
@@ -762,7 +770,8 @@ router.delete("/:id", requirePermission("overtime", "delete"), async (req, res) 
       return res.status(403).json({ error: "This month is locked. Only admin can delete." });
     }
 
-    await pool.query("DELETE FROM overtime_records WHERE id = ?", [id]);
+    const [deleted] = await pool.query("DELETE FROM overtime_records WHERE id = ? AND NOT EXISTS (SELECT 1 FROM overtime_payment_records p WHERE p.overtime_record_id = overtime_records.id)", [id]);
+    if (!deleted.affectedRows) return res.status(409).json({ error: 'This overtime has already been paid and cannot be deleted.' });
 
     res.json({ id, message: "Overtime record deleted successfully" });
   } catch (err) {

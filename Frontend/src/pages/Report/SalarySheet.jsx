@@ -28,6 +28,9 @@ const DARK_TONES = {
   net: "bg-indigo-950",
 };
 
+const salaryPaymentStatus = (status) => String(status || '').trim().toLowerCase() === 'paid' ? 'Paid' : 'Unpaid';
+const paymentStatusColor = (status) => salaryPaymentStatus(status) === 'Paid' ? 'text-green-700' : 'text-red-700';
+
 const SalarySheet = () => {
   const navigate = useNavigate();
   const printRef = useRef();
@@ -88,6 +91,7 @@ const SalarySheet = () => {
     }
 
     cols.push({ key: "net", label: "Net Pay", defaultVisible: true });
+    cols.push({ key: "paymentStatus", label: "Payment Status", defaultVisible: true });
 
     return cols;
   }, [allAllowanceKeys, allDeductionKeys, companySettings.is_tax]);
@@ -279,6 +283,7 @@ const SalarySheet = () => {
       tax: (emp) => calculateEmpTotals(emp).tax,
       totalDeductions: (emp) => calculateEmpTotals(emp).totalDeductionsWithTax,
       net: (emp) => calculateEmpTotals(emp).net,
+      paymentStatus: (emp) => salaryPaymentStatus(emp.status),
     };
 
     allAllowanceKeys.forEach((key) => {
@@ -374,6 +379,7 @@ const SalarySheet = () => {
     }
 
     if (show("net")) activeCols.push({ key: "net", label: "Net Pay", wch: 15 });
+    if (show("paymentStatus")) activeCols.push({ key: "paymentStatus", label: "Payment Status", wch: 16 });
 
     const totalCols = activeCols.length;
     const companyName = companySettings.name?.toUpperCase() || "COMPANY NAME";
@@ -412,6 +418,7 @@ const SalarySheet = () => {
         }
         else if (col.key === "totalDeductions") row[col.label] = Number(t.totalDeductionsWithTax.toFixed(2));
         else if (col.key === "net") row[col.label] = Number(t.net.toFixed(2));
+        else if (col.key === "paymentStatus") row[col.label] = salaryPaymentStatus(emp.status);
       });
       return row;
     });
@@ -451,6 +458,8 @@ const SalarySheet = () => {
       } else if (col.key === "net") {
         const sum = currentViewData.reduce((s, e) => s + calculateEmpTotals(e).net, 0);
         grandTotalRow[col.label] = { v: Number(sum.toFixed(2)), s: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "312E81" } } } };
+      } else if (col.key === "paymentStatus") {
+        grandTotalRow[col.label] = { v: "", s: { fill: { fgColor: { rgb: "F1F5F9" } } } };
       }
     });
 
@@ -705,6 +714,7 @@ const SalarySheet = () => {
                           <dd className={`text-xs tabular-nums ${it.tone === "net" ? "font-black text-sm" : "font-semibold"}`}>{formatCurrency(it.value)}</dd>
                         </div>
                       ))}
+                      {show("paymentStatus") && <div className="bg-white px-3 py-2"><dt className="text-[9px] uppercase font-bold text-slate-500">Payment Status</dt><dd className={`text-xs font-semibold ${paymentStatusColor(emp.status)}`}>{salaryPaymentStatus(emp.status)}</dd></div>}
                     </dl>
                   </div>
                 );
@@ -741,6 +751,7 @@ const SalarySheet = () => {
                   {show("tax") && <SortableTh sortKey="tax" currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="right" rowSpan={2} className="border border-black p-1 text-right bg-yellow-100">Tax</SortableTh>}
                   {deductionSpanCount > 0 && <th colSpan={deductionSpanCount} className="border border-black p-1 text-center bg-red-50">Deductions</th>}
                   {show("net") && <SortableTh sortKey="net" currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="right" rowSpan={2} className="border border-black p-1 text-right bg-indigo-900 text-white">Net Pay</SortableTh>}
+                  {show("paymentStatus") && <SortableTh sortKey="paymentStatus" currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="center" rowSpan={2} className="border border-black p-1 text-center">Payment Status</SortableTh>}
                 </tr>
                 <tr className="bg-slate-50">
                   {visibleAllowances.map(k => <SortableTh key={k} sortKey={`allowance_${k}`} currentSortKey={sortConfig.key} currentDirection={sortConfig.direction} onSort={handleSort} align="right" className="border border-black p-1 text-right">{k}</SortableTh>)}
@@ -782,6 +793,7 @@ const SalarySheet = () => {
                       {visibleDeductions.map(k => <td key={k} className="border border-black p-1 text-right">{formatCurrency(getAmount(emp.deductions, k))}</td>)}
                       {isTotalDeductionsVisible && <td className="border border-black p-1 text-right font-bold bg-red-50">{formatCurrency(t.totalDeductionsWithTax)}</td>}
                       {show("net") && <td className="border border-black p-1 text-right font-black bg-indigo-50 text-indigo-700">{formatCurrency(t.net)}</td>}
+                      {show("paymentStatus") && <td className={`border border-black p-1 text-center font-semibold ${paymentStatusColor(emp.status)}`}>{salaryPaymentStatus(emp.status)}</td>}
                     </tr>
                   );
                 })}
@@ -813,6 +825,7 @@ const SalarySheet = () => {
                   ))}
                   {isTotalDeductionsVisible && <td className="p-1 text-right border border-slate-700 bg-red-900">{formatCurrency(currentViewData.reduce((s, e) => s + calculateEmpTotals(e).totalDeductionsWithTax, 0))}</td>}
                   {show("net") && <td className="p-1 text-right border border-slate-700 bg-indigo-950">{formatCurrency(currentViewData.reduce((s, e) => s + calculateEmpTotals(e).net, 0))}</td>}
+                  {show("paymentStatus") && <td className="p-1 border border-slate-700" />}
                 </tr>
               </tfoot>
             </table>

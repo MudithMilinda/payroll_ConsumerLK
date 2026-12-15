@@ -203,6 +203,13 @@ const ROUTE_META = [
   },
   // Paysheet & Reports
   {
+    match: (p) => p.toLowerCase() === "/paysheet/overtime-payments",
+    title: "OT Payments",
+    parent: "Paysheet",
+    parentHref: "/Paysheet",
+    description: "Review and record separate overtime payments.",
+  },
+  {
     match: (p) => p.toLowerCase() === "/paysheet",
     title: "Paysheet",
     description: "Generate, review, and export monthly employee salary sheets and payslips.",

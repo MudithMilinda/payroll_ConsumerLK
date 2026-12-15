@@ -6,6 +6,7 @@ const requirePermission = require("../middleware/requirePermission");
 const { refreshAllDayTypeSummaries } = require("../utils/attendanceSummaryHelper");
 const { getSalaryPeriodForDate, calculateSalaryPeriodDates } = require("../utils/salaryCycleHelper");
 const { appendEmployeeBranchScope } = require("../utils/branchFeatureScope");
+const { ensureAbsentCycleSchema, absentCycle } = require('../utils/absentCycle');
 
 /**
  * GET /contributions/attendance-summary
@@ -23,9 +24,10 @@ router.get("/attendance-summary", authMiddleware, requirePermission("epf_etf", "
     const { month, year, dateFrom, dateTo } = req.query;
 
     try {
+        await ensureAbsentCycleSchema();
         // ── 1. Resolve company salary-cycle settings ──────────────────────
         const [settings] = await pool.query(
-            "SELECT salary_start_day, salary_end_day FROM company_settings WHERE id = 1"
+            "SELECT salary_start_day, salary_end_day, absent_cycle_end_day FROM company_settings WHERE id = 1"
         );
         if (!settings.length) return res.status(500).json({ error: "Company settings not found" });
         const { salary_start_day, salary_end_day } = settings[0];
@@ -40,8 +42,8 @@ router.get("/attendance-summary", authMiddleware, requirePermission("epf_etf", "
             endDate     = dateTo;
             // Use the same getSalaryPeriodForDate logic that the summary writer uses
             const pInfo = getSalaryPeriodForDate(dateFrom, salary_start_day, salary_end_day);
-            periodMonth = pInfo.month;
-            periodYear  = pInfo.year;
+            periodMonth = month ? Number(month) : pInfo.month;
+            periodYear  = year ? Number(year) : pInfo.year;
         } else if (month && year) {
             periodMonth = parseInt(month);
             periodYear  = parseInt(year);
@@ -127,7 +129,8 @@ router.get("/attendance-summary", authMiddleware, requirePermission("epf_etf", "
              WHERE lar.date BETWEEN ? AND ?
                AND lar.type   = 'absent'
                AND lar.status = 'approved'`;
-        let absentParams = [startDate, endDate];
+        const absentPeriod = absentCycle(periodMonth, periodYear, settings[0].absent_cycle_end_day);
+        let absentParams = absentPeriod ? [absentPeriod.startDate, absentPeriod.endDate] : [startDate, endDate];
         ({ query: absentQuery, params: absentParams } = appendEmployeeBranchScope(req, "epf_etf", absentQuery, absentParams));
         absentQuery += " GROUP BY e.employeeId";
         const [absRows] = await pool.query(absentQuery, absentParams);

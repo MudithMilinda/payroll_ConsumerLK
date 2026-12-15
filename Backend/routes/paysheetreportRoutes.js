@@ -4,6 +4,7 @@ const pool = require("../config/db");
 const { getSignedUrlForKey } = require("../utils/s3Utils");
 const authMiddleware = require("../middleware/authMiddleware");
 const { appendBranchScope, appendEmployeeBranchScope } = require("../utils/branchFeatureScope");
+const { salaryIncludesOvertime } = require('../utils/overtimePaymentSchema');
 
 router.use(authMiddleware);
 router.get("/company-settings", async (req, res) => {
@@ -188,6 +189,12 @@ router.get("/paysheet", async (req, res) => {
     if (salary_type && salary_type !== 'undefined' && salary_type !== 'null' && salary_type !== '') {
       where += " AND e.salary_type = ?";
       params.push(salary_type);
+    }
+
+    if (String(status || '').toLowerCase() === 'paid') {
+      where += " AND LOWER(TRIM(COALESCE(ms.status, ''))) = 'paid'";
+    } else if (['pending', 'unpaid'].includes(String(status || '').toLowerCase())) {
+      where += " AND LOWER(TRIM(COALESCE(ms.status, ''))) <> 'paid'";
     }
 
     // Monthly Salary Report has its own branch-permission feature, separate
@@ -719,6 +726,8 @@ router.post("/paysheet/generate", async (req, res) => {
     );
 
     for (let emp of allEmployees) {
+      const [legacySalary] = await pool.query('SELECT allowances_details FROM monthly_salaries WHERE employee_id = ? AND month = ? AND year = ? ORDER BY id DESC LIMIT 1', [emp.id, monthValue, yearValue]);
+      if (legacySalary.length && salaryIncludesOvertime(legacySalary[0].allowances_details)) continue;
       const employmentSegments = await getEmploymentSegments(emp.id, startDate, endDate, pool);
       if (!employmentSegments.length) continue;
       const employeeEndDate = employmentSegments[employmentSegments.length - 1].endDate;
@@ -879,19 +888,6 @@ router.post("/paysheet/generate", async (req, res) => {
           amount: amt,
           description: `${earlyOuts[0].total_value} mins @ ${earlyOuts[0].avg_rate}/unit`
         });
-      }
-
-      const overtimeDates = segmentDatePredicate("date", employmentSegments);
-      const [ots] = await pool.query(
-        `SELECT SUM(amount) as total_amount, SUM(ot_hours) as total_hours 
-         FROM overtime_records 
-         WHERE employee_id = ? AND ${overtimeDates.sql} AND status = 'approved'`,
-        [emp.id, ...overtimeDates.params]
-      );
-      if (ots.length > 0 && ots[0].total_amount) {
-        const amt = Number(ots[0].total_amount) || 0;
-        totalAllowances += amt;
-        allowancesList.push({ type: 'Overtime', amount: amt, description: `${ots[0].total_hours} total approved hours` });
       }
 
       const commissionDates = segmentDatePredicate("start_date", employmentSegments);

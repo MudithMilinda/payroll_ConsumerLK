@@ -3,6 +3,7 @@ const router = express.Router();
 const pool = require("../config/db");
 const authMiddleware = require("../middleware/authMiddleware");
 const { appendBranchScope } = require("../utils/branchFeatureScope");
+const { ensureOvertimePaymentSchema } = require('../utils/overtimePaymentSchema');
 
 router.use(authMiddleware);
 router.get("/monthly", async (req, res) => {
@@ -21,6 +22,7 @@ router.get("/monthly", async (req, res) => {
   }
 
   try {
+    await ensureOvertimePaymentSchema(pool);
     console.log(`Fetching overtime data for ${dateFrom && dateTo ? `${dateFrom} to ${dateTo}` : `${month}/${year}`}`);
 
     const [companySettings] = await pool.query(
@@ -101,6 +103,7 @@ router.get("/monthly", async (req, res) => {
       SELECT 
         ot.id,
         ot.employee_id,
+        ot.date,
         e.employeeId AS employeeCode,
         CONCAT(
           COALESCE(e.title, ''), ' ',
@@ -116,9 +119,13 @@ router.get("/monthly", async (req, res) => {
         ot.rate_per_hour,
         et.name AS staffTypeName,
         ot.status,
+        CASE WHEN payment.overtime_record_id IS NOT NULL THEN 'Paid'
+             WHEN LOWER(ot.status) = 'approved' THEN 'Unpaid'
+             ELSE 'Not applicable' END AS payment_status,
         ot.created_at,
         EXISTS (SELECT 1 FROM public_holidays ph WHERE ph.date = ot.date) AS isHoliday
       FROM overtime_records ot
+      LEFT JOIN overtime_payment_records payment ON payment.overtime_record_id = ot.id
       INNER JOIN employees e ON ot.employee_id = e.id
       LEFT JOIN departments d ON e.departmentId = d.id
       LEFT JOIN designations des ON e.designationId = des.id
@@ -148,6 +155,7 @@ router.get("/monthly", async (req, res) => {
       amount: Number(ot.amount || 0),
       rate: Number(ot.rate_per_hour || 0),
       status: ot.status || "pending",
+      paymentStatus: ot.payment_status,
     }));
 
     res.json(overtimeData);

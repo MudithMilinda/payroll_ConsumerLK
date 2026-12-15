@@ -224,6 +224,12 @@ const ROUTE_META = [
   },
   // Paysheet
   {
+    match: (p) => p.toLowerCase() === "/paysheet/overtime-payments",
+    title: "OT Payments",
+    description: "Review and record separate overtime payments.",
+    crumbs: [{ label: "Paysheet", to: "/Paysheet" }, { label: "OT Payments" }],
+  },
+  {
     match: (p) => p.toLowerCase() === "/paysheet",
     title: "Paysheet",
     description: "Generate, review, and finalize monthly salary sheets and payslips.",
