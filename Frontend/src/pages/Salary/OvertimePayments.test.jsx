@@ -37,8 +37,10 @@ test('view icon opens an OT payslip with the recorded paid amounts', async () =>
     ? Promise.resolve({ data: { name: 'Example Company' } })
     : Promise.resolve({ data: { records: [{ id: 4, employee_id: 15, employee_name: 'Saman', employee_code: 'E15', department: 'Sales', ot_date: '2026-12-02', overtime_type: 'Normal', ot_hours: 9, amount: 900, paid_hours: 2, paid_amount: 250, payment_status: 'paid', payment_date: '2026-12-20', payment_method: 'Cash', reference_no: 'REF-1' }] } }));
   render(<OvertimePayments />);
+  expect(await screen.findByRole('button', { name: 'Print OT payment slip for Saman' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: 'View OT payslip for Saman' }));
   const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByRole('button', { name: 'Print slip' })).toBeInTheDocument();
   expect(within(dialog).getByText('OT Payslip')).toBeInTheDocument();
   expect(within(dialog).getByText('Example Company')).toBeInTheDocument();
   expect(within(dialog).getByText('2026-12-02')).toBeInTheDocument();
